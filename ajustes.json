@@ -1,0 +1,70 @@
+{
+  "key_toggle": "KEY_F8",
+  "key_quit": "KEY_F10",
+  "amoled": true,
+  "language": "en_US",
+  "precision": true,
+  "rod": "general",
+  "presets": {},
+  "infinite": true,
+  "cycle_limit": 10,
+  "cast_mode": "auto",
+  "cast_hold": 0.9,
+  "cast_region": [
+    0.45,
+    0.04,
+    0.41,
+    0.96
+  ],
+  "cast_rgb": [
+    241,
+    241,
+    241
+  ],
+  "cast_target": 1.0,
+  "cast_advance": 0.008,
+  "start_delay": 1.0,
+  "cast_tol": 12,
+  "cast_min_px": 30,
+  "cast_hold_max": 1.5,
+  "shake_mode": "until_reel",
+  "shake_start_delay": 0.1,
+  "shake_presses": 30,
+  "shake_interval": 0.1,
+  "nav_key_once": false,
+  "shake_timeout": 30,
+  "reel_wait_timeout": 10.0,
+  "reel_region": [
+    0.29,
+    0.795,
+    0.42,
+    0.075
+  ],
+  "bar_min_value": 215,
+  "bar_max_spread": 16,
+  "bar_min_col_px": 20,
+  "bar_gap_px": 12,
+  "bar_min_width": 80,
+  "fish_rgb": [
+    67,
+    75,
+    91
+  ],
+  "fish_tol": 14,
+  "fish_min_col_px": 30,
+  "hold_moves_right": true,
+  "lead": 0.22,
+  "deadband_px": 8,
+  "deadband_frac": 0.05,
+  "vel_window": 0.08,
+  "loop_sleep": 0.004,
+  "gap_keep": 0.3,
+  "reel_end_grace": 0.3,
+  "reel_timeout": 600,
+  "after_catch_wait": 0.1,
+  "max_fails": 5,
+  "screen_offset": [
+    0,
+    0
+  ]
+}

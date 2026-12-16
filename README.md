@@ -1,0 +1,30 @@
+# Fisch
+
+Macro de pesca para Fisch no Roblox, com interface em português e inglês. Desenvolvido para Linux com KDE Plasma e Wayland.
+
+## Download
+
+```bash
+curl -fL --retry 3 https://codeload.github.com/AltS2/Fisch/zip/refs/heads/main -o Fisch.zip
+unzip Fisch.zip
+cd Fisch-main
+python3 fisch.py
+```
+
+Antes de executar, instale Python 3, PyQt6, NumPy, evdev, dbus-python e Pillow pelos pacotes da sua distribuição. A captura usa o serviço ScreenShot2 do KWin. Os atalhos precisam de acesso de leitura ao teclado e os comandos usam /dev/uinput. Execute na sessão gráfica do usuário. Não rode a interface como root.
+
+## Como usar
+
+Abra a HUD, selecione a vara, equipe-a no jogo e deixe o Roblox em foco. **F8** inicia ou pausa a pesca e **F10** encerra o programa. Os atalhos podem ser alterados. Os comandos vão para a janela em foco. Pare antes de trocar de aplicativo.
+
+- **Lançamento** com detecção da barra vertical, previsão do pico, calibração de área e opção de tempo fixo.
+- **Shake** com Enter automático, intervalo configurável e detecção do início da captura.
+- **Captura** com acompanhamento do peixe, modo de precisão e previsão de movimento.
+- **Varas** com Normal, Merlin’s Staff, Geral e perfis personalizados. Ajuste as cores, a tolerância e a área da barra horizontal para cada perfil personalizado.
+- **Ciclos** com contador, registro de atividade e opção de parar após uma quantidade definida ou continuar indefinidamente.
+- **Hotbar** com perfis de itens, intervalos, limites, contadores e retorno à vara entre pescas.
+- **Interface** com temas azul, branco e AMOLED e ajuda ao passar o mouse sobre os símbolos de interrogação.
+
+A configuração inicial usa inglês, AMOLED, modo Geral e precisão ativada. Os ajustes ficam em `ajustes.json` na pasta do programa. Faça uma cópia antes de substituir a pasta durante uma atualização.
+
+Confira as regras do jogo antes de usar automação. O uso pode resultar em penalidades na conta.
