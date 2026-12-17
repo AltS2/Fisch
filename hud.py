@@ -8,6 +8,7 @@ import textwrap
 import threading
 import time
 from pathlib import Path
+from time import monotonic
 
 import hotbar
 from idioma import help_text, set_language, tr
@@ -217,18 +218,24 @@ def validate_presets(presets):
         if name.casefold() in names:
             raise ValueError(tr("Já existe um perfil com esse nome."))
         names.add(name.casefold())
-        if not isinstance(preset, dict) or set(preset) - {"reel_region"} != {"rgb", "end", "tol"}:
+        optional = {"reel_region", "shapes", "fish_rgb", "fish_tol"}
+        if (not isinstance(preset, dict) or set(preset) - optional != {"rgb", "end", "tol"}
+                or type(preset.get("shapes", False)) is not bool
+                or ("fish_rgb" in preset) != ("fish_tol" in preset)):
             raise ValueError(tr("Perfil inválido."))
         if "reel_region" in preset:
             validate_region(preset["reel_region"])
         colors = [preset["rgb"]]
+        if "fish_rgb" in preset:
+            colors.append(preset["fish_rgb"])
         if preset["end"] is not None:
             colors.append(preset["end"])
         for color in colors:
             if (not isinstance(color, list) or len(color) != 3
                     or not all(type(c) is int and 0 <= c <= 255 for c in color)):
                 raise ValueError(tr("Cor inválida. Use #RRGGBB."))
-        if type(preset["tol"]) is not int or not 0 <= preset["tol"] <= 255:
+        if any(type(v) is not int or not 0 <= v <= 255
+               for v in (preset["tol"], preset.get("fish_tol", 0))):
             raise ValueError(tr("A tolerância deve ficar entre 0 e 255."))
 
 
@@ -501,8 +508,9 @@ class Settings(W.QDialog):
 
 
 class ColorField(W.QWidget):
-    def __init__(self, rgb):
+    def __init__(self, rgb, title="Cor da barra"):
         super().__init__()
+        self.title = title
         row = W.QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
         self.text = W.QLineEdit(G.QColor(*rgb).name().upper())
@@ -544,6 +552,80 @@ class ColorField(W.QWidget):
         return list(self.color().getRgb()[:3])
 
 
+class SkinPreview(W.QDialog):
+    """Sobrepõe as leituras sem alterar a imagem usada para amostrar cores."""
+    def __init__(self, editor, image):
+        super().__init__(editor)
+        self.editor = editor
+        self.engine = editor.parent().engine
+        self.setWindowTitle(tr("Testar imagem"))
+        h, w = image.shape[:2]
+        if h >= 540 or w < 2.7*h:
+            area = self.engine.preset_region(editor.values())
+            image = self.engine.crop_region(image, area)
+        self.rgb = image.copy(order="C")
+        h, w = self.rgb.shape[:2]
+        if w < 2 or h < 2:
+            raise ValueError(tr("A região deve caber na tela. Use frações de 0 a 1."))
+        source = G.QImage(self.rgb.data, w, h, 3*w, G.QImage.Format.Format_RGB888)
+        size = self.screen().availableGeometry().size() * .8
+        self.base = G.QPixmap.fromImage(source).scaled(
+            size.width(), max(80, size.height()-160), C.Qt.AspectRatioMode.KeepAspectRatio)
+        self.picture = W.QLabel()
+        self.picture.setFixedSize(self.base.size())
+        self.picture.setCursor(C.Qt.CursorShape.CrossCursor)
+        self.picture.installEventFilter(self)
+        self.status = W.QLabel()
+        self.status.setWordWrap(True)
+        layout = W.QVBoxLayout(self)
+        layout.addWidget(self.status)
+        layout.addWidget(self.picture, alignment=C.Qt.AlignmentFlag.AlignCenter)
+        row = W.QHBoxLayout()
+        row.addWidget(W.QLabel(tr("Clique na imagem para escolher")))
+        self.target = W.QComboBox()
+        self.target.addItems([tr("Cor da barra"), tr("Cor final"), tr("Cor do marcador")])
+        row.addWidget(self.target, 1)
+        close = W.QPushButton(tr("Voltar"))
+        close.clicked.connect(self.accept)
+        row.addWidget(close)
+        layout.addLayout(row)
+        self.redraw()
+
+    def redraw(self):
+        self.result = self.engine.detect_preset(self.rgb, self.editor.values())
+        pixmap = self.base.copy()
+        if self.result:
+            self.status.setText(tr("Verde marca os limites da barra. Rosa marca o peixe."))
+            painter = G.QPainter(pixmap)
+            for key, color in (("bar_l", "#50ffa0"), ("bar_r", "#50ffa0"), ("fish_x", "#ff449e")):
+                x = round((self.result[key]+.5)*pixmap.width()/self.rgb.shape[1])
+                for ink, width in (("#101018", 4), (color, 2)):
+                    painter.setPen(G.QPen(G.QColor(ink), width))
+                    painter.drawLine(x, 0, x, pixmap.height())
+            painter.end()
+        else:
+            self.status.setText(tr("Par não encontrado. Confira a área, as cores e a tolerância."))
+        self.picture.setPixmap(pixmap)
+
+    def eventFilter(self, obj, event):
+        if obj is self.picture and event.type() == C.QEvent.Type.MouseButtonPress:
+            h, w = self.rgb.shape[:2]
+            x = int(event.position().x()*w/obj.width())
+            y = int(event.position().y()*h/obj.height())
+            if 0 <= x < w and 0 <= y < h:
+                index = self.target.currentIndex()
+                editor = self.editor
+                if index == 1:
+                    editor.gradient.setChecked(True)
+                if index == 2:
+                    editor.custom_marker.setChecked(True)
+                field = (editor.start, editor.end, editor.marker)[index]
+                field.text.setText(G.QColor(*self.rgb[y, x].tolist()).name().upper())
+                self.redraw()
+            return True
+        return False
+
+
 class PresetEditor(W.QDialog):
     def __init__(self, parent, key=None):
         super().__init__(parent)
@@ -558,7 +640,7 @@ class PresetEditor(W.QDialog):
         self.start = ColorField(preset["rgb"])
         self.gradient = W.QCheckBox(tr("A cor muda durante a pesca"))
         self.gradient.setChecked(preset["end"] is not None)
-        self.end = ColorField(preset["end"] or preset["rgb"])
+        self.end = ColorField(preset["end"] or preset["rgb"], "Cor final")
         self.end.setEnabled(self.gradient.isChecked())
         self.gradient.toggled.connect(self.end.setEnabled)
         self.tol = W.QSpinBox()
@@ -566,13 +648,28 @@ class PresetEditor(W.QDialog):
         self.tol.setPrefix("± ")
         self.tol.setValue(preset["tol"])
         form.addRow(HelpLabel(tr("Nome"), "preset_name"), self.name)
+        self.shapes = W.QCheckBox(tr("Reconhecer skins pelos contornos"))
+        self.shapes.setChecked(preset.get("shapes", key is None))
+        form.addRow(help_row(self.shapes, "skin_shapes"))
         form.addRow(HelpLabel(tr("Cor da barra"), "preset_color"), self.start)
         form.addRow(help_row(self.gradient, "gradient"))
         form.addRow(HelpLabel(tr("Cor final"), "end_color"), self.end)
         form.addRow(HelpLabel(tr("Tolerância RGB"), "preset_tol"), self.tol)
-        hint = W.QLabel(tr("A tolerância vale para cada canal RGB. Use 0 para cores exatas. "
-                           "Com duas cores, os tons intermediários também são aceitos. "
-                           "Valores altos podem incluir o cenário."))
+        self.custom_marker = W.QCheckBox(tr("Personalizar a cor do marcador"))
+        self.custom_marker.setChecked("fish_rgb" in preset)
+        self.marker = ColorField(preset.get("fish_rgb", parent.engine.CFG["fish_rgb"]), "Cor do marcador")
+        self.marker_tol = W.QSpinBox()
+        self.marker_tol.setRange(0, 255)
+        self.marker_tol.setPrefix("± ")
+        self.marker_tol.setValue(preset.get("fish_tol", parent.engine.CFG["fish_tol"]))
+        for field in (self.marker, self.marker_tol):
+            field.setEnabled(self.custom_marker.isChecked())
+            self.custom_marker.toggled.connect(field.setEnabled)
+        form.addRow(help_row(self.custom_marker, "skin_marker"))
+        form.addRow(HelpLabel(tr("Cor do marcador"), "skin_marker"), self.marker)
+        form.addRow(HelpLabel(tr("Tolerância do marcador"), "skin_tol"), self.marker_tol)
+        hint = W.QLabel(tr("Com contornos ativados, as cores são usadas como alternativa. "
+                           "Desative os contornos para exigir as cores escolhidas."))
         hint.setWordWrap(True)
         hint.setObjectName("muted")
         form.addRow(hint)
@@ -588,6 +685,10 @@ class PresetEditor(W.QDialog):
             button.setAutoDefault(False)
             area_actions.addWidget(button)
         form.addRow(area_actions)
+        self.test_button = W.QPushButton(tr("Testar imagem"))
+        self.test_button.setAutoDefault(False)
+        self.test_button.clicked.connect(self.test_image)
+        form.addRow(help_row(self.test_button, "skin_test"))
         self.capture_timer = C.QTimer(self)
         self.capture_timer.setSingleShot(True)
         self.capture_timer.timeout.connect(self.capture_area)
@@ -600,6 +701,26 @@ class PresetEditor(W.QDialog):
         buttons.addButton(tr("Cancelar"), W.QDialogButtonBox.ButtonRole.RejectRole).clicked.connect(self.reject)
         buttons.addButton(tr("Salvar"), W.QDialogButtonBox.ButtonRole.AcceptRole).clicked.connect(self.save)
         form.addRow(buttons)
+
+    def values(self):
+        preset = {"rgb": self.start.rgb(), "tol": self.tol.value(),
+                  "end": self.end.rgb() if self.gradient.isChecked() else None}
+        if self.area is not None:
+            preset["reel_region"] = self.area
+        if self.shapes.isChecked():
+            preset["shapes"] = True
+        if self.custom_marker.isChecked():
+            preset.update(fish_rgb=self.marker.rgb(), fish_tol=self.marker_tol.value())
+        return preset
+
+    def test_image(self):
+        image = open_screenshot(self, self.parent().engine)
+        if image is not None:
+            try:
+                self.values()
+                SkinPreview(self, image).exec()
+            except ValueError as exc:
+                W.QMessageBox.warning(self, tr("Confira os ajustes"), str(exc))
 
     def set_area(self, area):
         self.area = area
@@ -684,10 +805,7 @@ class PresetEditor(W.QDialog):
         try:
             if key in presets:
                 raise ValueError(tr("Já existe um perfil com esse nome."))
-            presets[key] = {"rgb": self.start.rgb(), "tol": self.tol.value(),
-                            "end": self.end.rgb() if self.gradient.isChecked() else None}
-            if self.area is not None:
-                presets[key]["reel_region"] = self.area
+            presets[key] = self.values()
             current = window.engine.CFG["rod"]
             selected = key if self.key is None or self.key == current else current
             window.save_presets(presets, selected)
@@ -945,9 +1063,12 @@ class Window(W.QMainWindow):
         self.busy = self.closing = False
         self.catch_pending = None
         self.cycles = 0
+        self.active_seconds = 0.
+        self.active_since = None
+        self.displayed_second = -1
         self.session_cycles = 0
         self.devices = []
-        self.resize(615, 440)
+        self.resize(615, 490)
         body = W.QWidget()
         self.setCentralWidget(body)
         root = W.QVBoxLayout(body)
@@ -962,12 +1083,22 @@ class Window(W.QMainWindow):
         self.state.setObjectName("state")
         heading.addWidget(self.state)
         root.addLayout(heading)
+        stats = W.QHBoxLayout()
+        self.total, self.elapsed, self.rate = W.QLabel(), W.QLabel(), W.QLabel()
+        self.cycles_label, self.elapsed_label, self.rate_label = W.QLabel(), W.QLabel(), W.QLabel()
+        for value, caption in ((self.total, self.cycles_label),
+                               (self.elapsed, self.elapsed_label),
+                               (self.rate, self.rate_label)):
+            column = W.QVBoxLayout()
+            column.setSpacing(0)
+            value.setObjectName("count")
+            caption.setObjectName("muted")
+            for label in (value, caption):
+                label.setAlignment(C.Qt.AlignmentFlag.AlignCenter)
+                column.addWidget(label)
+            stats.addLayout(column, 1)
+        root.addLayout(stats)
         row = W.QHBoxLayout()
-        self.total = W.QLabel("0")
-        self.total.setObjectName("count")
-        row.addWidget(self.total)
-        self.cycles_label = W.QLabel()
-        row.addWidget(self.cycles_label)
         self.reset = W.QPushButton()
         self.reset.clicked.connect(self.clear_count)
         row.addWidget(self.reset)
@@ -1053,6 +1184,14 @@ class Window(W.QMainWindow):
         self.log.setAccessibleName(tr("Registro de atividade"))
         self.state.setText(tr("Pausado"))
         self.cycles_label.setText(tr("ciclos concluídos"))
+        self.elapsed_label.setText(tr("tempo ativo"))
+        self.rate_label.setText(tr("média de ciclos/min"))
+        for value, caption in ((self.total, self.cycles_label), (self.elapsed, self.elapsed_label),
+                               (self.rate, self.rate_label)):
+            value.setAccessibleName(caption.text())
+            value.setToolTip(tip("stats"))
+            caption.setToolTip(tip("stats"))
+        self.refresh_stats(force=True)
         self.limit_label.setText(tr("Parar após"))
         self.infinite.setText(tr("Infinito"))
         for icon in self.centralWidget().findChildren(HelpIcon):
@@ -1157,10 +1296,30 @@ class Window(W.QMainWindow):
             W.QMessageBox.warning(self, tr("Confira os ajustes"), str(exc))
         self.limit.setEnabled(not self.infinite.isChecked())
 
+    def refresh_stats(self, force=False):
+        seconds = self.active_seconds
+        if self.active_since is not None:
+            seconds += monotonic() - self.active_since
+        if not force and int(seconds) == self.displayed_second:
+            return
+        self.displayed_second = int(seconds)
+        hours, remainder = divmod(self.displayed_second, 3600)
+        minutes, secs = divmod(remainder, 60)
+        self.total.setText(str(self.cycles))
+        self.elapsed.setText(f"{hours:02d}:{minutes:02d}:{secs:02d}")
+        average = self.cycles * 60 / seconds if seconds > 0 else 0.
+        text = f"{average:.2f}"
+        self.rate.setText(text.replace(".", ",") if self.engine.CFG["language"] == "pt_BR" else text)
+
     def clear_count(self):
+        # Consuma ciclos já concluídos antes de abrir um novo período de medição.
+        self.process_messages()
         self.cycles = 0
-        self.total.setText("0")
-        self.write(tr("Contador zerado."))
+        self.active_seconds = 0.
+        if self.active_since is not None:
+            self.active_since = monotonic()
+        self.refresh_stats(force=True)
+        self.write(tr("Estatísticas zeradas."))
 
     def refresh_keys(self):
         for device in self.devices:
@@ -1221,13 +1380,18 @@ class Window(W.QMainWindow):
             self.showNormal()
             self.write(tr("Falha na captura: {}").format(exc))
 
+    def request_stop(self):
+        if not self.stop.is_set():
+            self.stop.set()
+            self.engine.report("paused", monotonic())
+
     def toggle(self, from_button=False):
         if self.catch_pending is not None:
             if not from_button:
                 self.catch_pending.capture_area()
             return
         if self.busy:
-            self.stop.set()
+            self.request_stop()
             self.state.setText(tr("Pausando…"))
             return
         if self.closing or W.QApplication.activeModalWidget():
@@ -1255,15 +1419,16 @@ class Window(W.QMainWindow):
     def worker(self, delay):
         try:
             if not self.stop.wait(delay):
+                self.engine.report("started", monotonic())
                 self.engine.session(self.stop, self.navigate)
         except Exception as exc:
             self.engine.log(tr("Erro: {}").format(exc))
         finally:
-            self.engine.report("done", None)
+            self.engine.report("done", monotonic())
 
     def poll(self):
         if self.busy and self.isActiveWindow() and not self.isMinimized() and not self.stop.is_set():
-            self.stop.set()
+            self.request_stop()
             self.write(tr("Pausa automática ao voltar à janela do Fisch."))
         for device in self.devices.copy():
             try:
@@ -1280,17 +1445,29 @@ class Window(W.QMainWindow):
                 self.devices.remove(device)
                 device.close()
                 if not self.devices:
-                    self.stop.set()
+                    self.request_stop()
                     self.write(tr("Teclado desconectado. Reabra o programa para reconectar."))
+        self.process_messages()
+        if self.active_since is not None:
+            self.refresh_stats()
+
+    def process_messages(self):
         while not self.messages.empty():
             kind, value = self.messages.get()
+            # Os horários vêm da origem dos eventos, não do intervalo do QTimer.
+            if kind == "started":
+                self.active_since = value
+            elif kind in ("paused", "done") and self.active_since is not None:
+                self.active_seconds += max(0., value - self.active_since)
+                self.active_since = None
+                self.refresh_stats(force=True)
             if kind == "log":
                 self.write(value)
             elif kind == "phase":
                 self.state.setText(value)
             elif kind == "cycle":
                 self.cycles += 1
-                self.total.setText(str(self.cycles))
+                self.refresh_stats(force=True)
                 self.session_cycles += 1
                 if self.engine.CFG["infinite"]:
                     self.write(tr("Ciclo {} concluído • barra encerrada.").format(self.cycles))
@@ -1317,7 +1494,7 @@ class Window(W.QMainWindow):
 
     def closeEvent(self, event):
         self.closing = True
-        self.stop.set()
+        self.request_stop()
         if self.busy:
             event.ignore()
             return

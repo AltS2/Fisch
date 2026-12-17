@@ -1,0 +1,179 @@
+"""Detecção das skins pela geometria, independente da paleta RGB."""
+import numpy as np
+
+
+def _contrast(diff):
+    red, green, blue = np.abs(diff).transpose(2, 0, 1)
+    return np.maximum(np.maximum(red, green), blue)
+
+
+def _rails(strong):
+    """Segmentos horizontais. Tolera a lacuna de uma linha ou de uma espada."""
+    width = strong.shape[1]
+    gap = min(56, max(16, width // 18))
+    # Descarte cedo as linhas sem nenhum segmento de cinco pixels.
+    pairs = strong[:, 1:] & strong[:, :-1]
+    runs = pairs[:, :-3] & pairs[:, 2:-1] & strong[:, 4:]
+    rows = np.flatnonzero(runs.any(1) & (strong.sum(1) >= max(16, width // 45)))
+    lines = []
+    for y in rows:
+        row = strong[y]
+        cuts = np.flatnonzero(row[1:] != row[:-1]) + 1
+        if row[0]:
+            cuts = np.insert(cuts, 0, 0)
+        if row[-1]:
+            cuts = np.append(cuts, width)
+        left = right = 0
+        for a, b in zip(cuts[::2].tolist(), cuts[1::2].tolist()):
+            if b - a < 5:
+                continue
+            if right and (a - right <= 3 or (a - right <= gap and min(b-a, right-left) >= 12)):
+                right = b
+            else:
+                if right - left >= 14:
+                    lines.append((int(y)+1, left, right))
+                left, right = a, b
+        if right - left >= 14:
+            lines.append((int(y)+1, left, right))
+        if len(lines) > 240:  # Não combinar milhares de bordas de um cenário ruidoso.
+            return []
+    return lines
+
+
+def _boxes(strong):
+    """Pareia topo e base e separa a barra móvel do trilho mais longo."""
+    h, w = strong.shape
+    lines = _rails(strong)
+    if not lines:
+        return []
+    y, x1, x2 = np.array(lines).T
+    height = y[None, :] - y[:, None]
+    i, j = np.nonzero((height >= 15) & (height <= min(90, h-2))
+                      & (abs(x1[:, None]-x1) <= 10) & (abs(x2[:, None]-x2) <= 10))
+    if not len(i) or len(i) > 900:
+        return []
+    top, bottom = y[i], y[j]
+    left, right = (x1[i]+x1[j])//2, (x2[i]+x2[j])//2
+    center = (top+bottom)*.5
+    size = bottom-top
+    # O trilho pode estar interrompido pela barra, por desenhos ou pelo brilho.
+    near = abs(center[:, None]-center) < np.maximum(4, size*.13)[:, None]
+    start = np.where(near, left, w).min(1)
+    end = np.where(near, right, 0).max(1)
+    distance = abs(center[:, None]-y)
+    aligned = ((distance >= size[:, None]*.20) & (distance <= size[:, None]*.95)
+               & (x2-x1 > max(38, w*.065)))
+    start = np.minimum(start, np.where(aligned, x1, w).min(1))
+    end = np.maximum(end, np.where(aligned, x2, 0).max(1))
+    # Se a barra encostar na ponta do trilho, resta apenas um segmento
+    # vizinho. A barra se projeta acima e abaixo desse segmento mais fino.
+    shorter = near & (size[None, :] <= size[:, None] - 3)
+    at_left = (shorter & (abs(left[None, :]-right[:, None]) <= 8)).any(1)
+    at_right = (shorter & (abs(right[None, :]-left[:, None]) <= 8)).any(1)
+    valid = ((end-start >= .4*w) & (right-left < .93*(end-start))
+             & (right-left >= np.maximum(max(18, w*.025), size*.55))
+             & ((left >= start+6) | at_left) & ((right <= end-6) | at_right)
+             & (left >= 6) & (right <= w-6))
+    return np.stack((left, top, right, bottom, start, end), axis=1)[valid].tolist()
+
+
+def _marker(edges, box):
+    """Procura contornos verticais que atravessam e ultrapassam a barra."""
+    left, top, right, bottom, start, end = box
+    height = bottom-top
+    pad = max(4, height//6)
+    strip = edges[max(0, top-pad):bottom+pad]
+    inside = edges[top:bottom].sum(0)
+    total = strip.sum(0)
+    strength = total / len(strip)
+    outside = (total-inside) / max(1, len(strip)-height)
+    xs = np.flatnonzero((strength > .57) & (inside > height*.56) & (outside > .33)) + 1
+    # A linha pode ocultar uma extremidade do trilho.
+    xs = xs[(xs > start-18) & (xs < end+18)]
+    markers = []
+    gaps = np.flatnonzero(np.diff(xs) > max(9, round(height*.31))) + 1
+    for group in np.split(xs, gaps):
+        if len(group) < 2 or not 4 <= group[-1]-group[0] <= 1.3*height:
+            continue
+        center = (int(group[0])+int(group[-1])+1)/2
+        # Nas pontas, exija duas bordas distintas para descartar a moldura.
+        if min(abs(center-x) for x in (left, right, start, end)) < 10 and np.diff(group).max() < 3:
+            continue
+        markers.append(((strength[group-1]+outside[group-1]).mean(), center))
+    return max(markers)[1] if markers else None
+
+
+def _metallic(rgb, dy):
+    """Faixa com reflexo horizontal e base que se funde com o trilho."""
+    # Uma crista larga em luminosidade, clara também antes do pico.
+    g = rgb[:, ::3, 1]
+    peak = g[6:-10]
+    ridge = ((peak > g[:-16]+5) & (peak > g[16:]+12)
+             & (g[3:-13] > g[16:]+8) & (g[:-16] > 50) & (peak > 65))
+    i = int(ridge.sum(1).argmax())
+    xs = np.flatnonzero(ridge[i])*3
+    if len(xs) < 22:
+        return None
+    y = i+6
+    edges = None
+    for group in np.split(xs, np.flatnonzero(np.diff(xs) > 21)+1):
+        if len(group) < 22 or len(group)*3 < .78*(group[-1]-group[0]):
+            continue
+        left, right = int(group[0]), int(group[-1])+1
+        if left < 10 or right > rgb.shape[1]-10 or y < 13:
+            continue
+        # Localize o topo pela transição mais forte. O reflexo fica
+        # aproximadamente a 42% da altura, mesmo em outra escala.
+        start = max(0, y-35)
+        rows = (dy[start:y-9, left:right:3] > 36).mean(1)
+        if rows.max() < .75:
+            continue
+        top = start+int(rows.argmax())+1
+        bottom = top+round((y-top)*2.4)
+        if bottom+3 >= len(rgb):
+            continue
+        if edges is None:
+            edges = _contrast(rgb[:, 2:] - rgb[:, :-2]) > 18
+        sides = edges[top+3:bottom-3].mean(0)
+        if min(sides[x-10:x+9].max() for x in (left, right)) < .48:
+            continue
+        fish = _marker(edges, (left, top, right, bottom, 0, rgb.shape[1]))
+        if fish is not None:
+            return dict(bar_l=left, bar_r=right-1, bar_c=(left+right-1)/2, fish_x=fish)
+    return None
+
+
+def detect(img):
+    if img.shape[0] < 20 or img.shape[1] < 50:
+        return None
+    rgb = img.astype(np.int16)
+    dy = _contrast(rgb[2:] - rgb[:-2])
+    metallic = _metallic(rgb, dy)
+    if metallic is not None:
+        return metallic
+    edges = None
+    # O segundo contraste separa decorações que se fundem com a barra.
+    for threshold in (22, 50):
+        strong = dy > threshold
+        boxes = _boxes(strong)
+        if not boxes:
+            continue
+        if edges is None:
+            edges = _contrast(rgb[:, 2:] - rgb[:, :-2]) > 18
+        candidates = []
+        for box in boxes:
+            left, top, right, bottom = box[:4]
+            support = min(edges[top+2:bottom-2, x-6:x+5].mean(0).max() for x in (left, right))
+            if support < .55:
+                continue
+            strength = min(strong[y-1, left:right].mean() for y in (top, bottom))
+            if strength < .56:
+                continue
+            score = 10*strength + 4*support + min(1, (right-left)/200) + min(2, (bottom-top)/18)
+            candidates.append((score, box))
+        for _, box in sorted(candidates, reverse=True)[:8]:
+            fish = _marker(edges, box)
+            if fish is not None:
+                left, _, right = box[:3]
+                return dict(bar_l=left, bar_r=right-1, bar_c=(left+right-1)/2, fish_x=fish)
+    return None

@@ -4,8 +4,10 @@ from pathlib import Path
 import hotbar
 import json
 import lancamento
+import skins
 from idioma import tr
 import os
+import select
 import sys
 import threading
 import time
@@ -80,7 +82,7 @@ CFG = dict(
     reel_timeout=90,
 
     after_catch_wait=0.1,   # espera depois de pegar o peixe
-    max_fails=5,            # ciclos seguidos sem minigame -> pausa sozinho
+    max_fails=5,            # falhas seguidas antes da pausa de segurança
     screen_offset=(0, 0),   # offset do monitor no espaco global do KWin
 )
 
@@ -92,16 +94,19 @@ SWAP_RB = [False]  # vira True sozinho se os canais R/B vierem trocados
 
 
 def mask_rgb(img, rgb, tol):
-    diff = np.abs(img.astype(np.int16) - np.array(rgb, np.int16))
-    return (diff <= tol).all(axis=2)
+    # Comparação por canal evita uma redução por pixel em cada quadro.
+    red, green, blue = img.astype(np.int16).transpose(2, 0, 1)
+    return ((np.abs(red-rgb[0]) <= tol) & (np.abs(green-rgb[1]) <= tol)
+            & (np.abs(blue-rgb[2]) <= tol))
 
 
 def mask_bar(img):
     """Pixels claros e neutros (a barra branca)."""
-    a = img.astype(np.int16)
-    return (a.min(axis=2) >= CFG["bar_min_value"]) & (
-        (a.max(axis=2) - a.min(axis=2)) <= CFG["bar_max_spread"]
-    )
+    r, g, b = img.transpose(2, 0, 1)
+    dark = np.minimum(np.minimum(r, g), b)
+    bright = np.maximum(np.maximum(r, g), b)
+    return (dark >= CFG["bar_min_value"]) & (bright-dark <= CFG["bar_max_spread"])
+
 
 
 def _runs(idx, gap):
@@ -174,12 +179,15 @@ def detect_merlin(img):
     return detect_colored(img, mask_merlin)
 
 
-def detect_colored(img, color_mask):
+def detect_colored(img, color_mask, preset=None):
     """Mede a largura atual da barra usando a linha do peixe como referência."""
-    # A linha do peixe continua cinza. Use-a para isolar a faixa do jogo
+    # Use a cor da linha do peixe para isolar a faixa do jogo
     # e excluir as asas, reflexos e outros objetos claros acima e abaixo.
+    preset = preset or {}
+    rgb = preset.get("fish_rgb", CFG["fish_rgb"])
+    tolerance = preset.get("fish_tol", min(8, CFG["fish_tol"]))
     for frame in (img, img[:, :, ::-1]):
-        marker = mask_rgb(frame, CFG["fish_rgb"], min(8, CFG["fish_tol"]))
+        marker = mask_rgb(frame, rgb, tolerance)
         counts = marker.sum(axis=0)
         peak = int(counts.argmax())
         if counts[peak] < CFG["fish_min_col_px"]:
@@ -212,17 +220,28 @@ def detect_colored(img, color_mask):
     return None
 
 
+def detect_preset(img, preset):
+    # Um perfil antigo permanece estritamente por cor até o usuário optar pelas skins.
+    if preset.get("shapes"):
+        result = skins.detect(img)
+        if result is not None:
+            return result
+    return detect_colored(img, lambda strip: mask_preset(strip, preset), preset)
+
+
 def detect(img, *, tracking=False):
     """img = recorte RGB da regiao do minigame.
     Retorna dict(bar_l, bar_r, bar_c, fish_x) ou None se nao ha minigame."""
     if CFG["rod"].startswith("custom:"):
         preset = CFG["presets"][CFG["rod"]]
-        return detect_colored(img, lambda strip: mask_preset(strip, preset))
+        return detect_preset(img, preset)
     if CFG["rod"] in ("merlin", "general"):
-        # Merlin já reconhece branco e rosa na mesma leitura. No Geral,
-        # só use a busca normal quando essa leitura não encontrar o par.
+        # Preserve a leitura rápida das barras clássicas e da Merlin.
         result = detect_merlin(img)
         if result is not None or CFG["rod"] == "merlin":
+            return result
+        result = skins.detect(img)
+        if result is not None:
             return result
     return detect_normal(img, tracking=tracking)
 
@@ -342,6 +361,10 @@ class PrecisionController:
 # =====================================================================
 # Captura de tela (KWin ScreenShot2)
 # =====================================================================
+class CaptureError(RuntimeError):
+    """Falha de leitura que permite verificar a tela antes de retomar."""
+
+
 class Screen:
     def __init__(self):
         import dbus
@@ -360,7 +383,10 @@ class Screen:
 
         def reader():
             with os.fdopen(r, "rb", buffering=0) as f:
-                while True:
+                end = time.monotonic() + 3
+                while (remaining := end - time.monotonic()) > 0:
+                    if not select.select([f], [], [], remaining)[0]:
+                        break
                     b = f.read(1 << 20)
                     if not b:
                         break
@@ -379,15 +405,20 @@ class Screen:
             os.close(fd.take())       # fecha nossa ponta -> leitor recebe EOF
             t.join(timeout=1)
         if t.is_alive():
-            raise RuntimeError(tr("O KWin demorou demais para enviar a captura."))
+            raise CaptureError(tr("O KWin demorou demais para enviar a captura."))
 
-        width, height, stride = int(meta["width"]), int(meta["height"]), int(meta["stride"])
+        try:
+            width, height, stride = int(meta["width"]), int(meta["height"]), int(meta["stride"])
+        except (KeyError, ValueError, TypeError) as exc:
+            raise CaptureError(tr("Captura incompleta do KWin.")) from exc
         try:
             fmt = int(meta["format"])
         except Exception:
             fmt = 6
         self.fmt = fmt
         buf = b"".join(chunks)
+        if width <= 0 or height <= 0 or stride < width * 4 or stride % 4 or len(buf) != height * stride:
+            raise CaptureError(tr("Captura incompleta do KWin."))
         a = np.frombuffer(buf, np.uint8).reshape(height, stride // 4, 4)[:, :width, :]
         # QImage::Format: 4/5/6 = BGRA na memoria; 16/17/18 = RGBA na memoria
         rgb = a[:, :, :3] if fmt in (16, 17, 18) else a[:, :, 2::-1]
@@ -401,7 +432,10 @@ class Screen:
         ox, oy = CFG["screen_offset"]
         x, y = ox + int(fx * self.w), oy + int(fy * self.h)
         w, h = max(1, int(fw * self.w)), max(1, int(fh * self.h))
-        return self._grab(self.iface.CaptureArea, x, y, w, h)
+        try:
+            return self._grab(self.iface.CaptureArea, x, y, w, h)
+        except self.dbus.exceptions.DBusException as exc:
+            raise CaptureError(str(exc)) from exc
 
 
 # =====================================================================
@@ -468,6 +502,11 @@ def phase(name):
     log(name)
 
 
+# A soltura sem medidor visível ainda pode ter sido aceita pelo jogo.
+CAST_UNCONFIRMED = object()
+CAST_NO_RISE = object()
+
+
 def cast(inp, scr, stop):
     phase(tr("Lançamento"))
     mode = CFG["cast_mode"]
@@ -477,6 +516,10 @@ def cast(inp, scr, stop):
         mode = "auto"
     peak = lancamento.Peak(CFG["cast_target"], CFG["cast_advance"])
     rect = None
+    # Uma faixa imóvel ou uma única leitura não comprovam um lançamento.
+    lowest = 1.
+    rising = False
+    reached = mode == "time"
     reason = tr("tempo fixo")
     started = time.monotonic()
     limit = started + CFG["cast_hold_max"]
@@ -494,9 +537,11 @@ def cast(inp, scr, stop):
                 remaining = peak.remaining(before)
                 if remaining is not None and remaining <= .024:
                     stop.wait(max(0, min(remaining, limit - before)))
+                    reached = before + remaining <= limit
                     reason = tr("pico previsto pela subida • maior leitura {:.1%}").format(peak.high)
                     break
-                if mode in ("auto", "manual") and before >= fallback and not peak.samples:
+                if (before >= fallback and
+                        ((mode == "auto" and not rising) or (mode == "manual" and not peak.samples))):
                     reason = tr("tempo reserva • sem subida detectada")
                     break
                 image = scr.grab_region(region)
@@ -504,6 +549,7 @@ def cast(inp, scr, stop):
                 if mode == "color":
                     count = mask_rgb(image, CFG["cast_rgb"], CFG["cast_tol"]).sum()
                     if count >= CFG["cast_min_px"]:
+                        reached = True
                         reason = tr("cor detectada")
                         break
                 else:
@@ -516,12 +562,17 @@ def cast(inp, scr, stop):
                         if level is None and mode == "auto":
                             rect = None
                         if level is not None:
+                            lowest = min(lowest, level)
+                            rising = rising or level - lowest >= .04
                             if level >= CFG["cast_target"]:
+                                reached = True
                                 reason = tr("alvo atingido • {:.1%}").format(level)
                                 break
                             delay = peak.delay(stamp, level, time.monotonic())
                             if delay is not None and delay <= .027:
-                                stop.wait(max(0, min(delay, limit - time.monotonic())))
+                                available = limit - time.monotonic()
+                                reached = delay <= available
+                                stop.wait(max(0, min(delay, available)))
                                 reason = tr("pico previsto • última leitura {:.1%}").format(level)
                                 break
                 stop.wait(.002)
@@ -529,7 +580,13 @@ def cast(inp, scr, stop):
         inp.hold(False)
     if not stop.is_set():
         log(tr("Soltei em {:.3f} s • {}").format(time.monotonic() - started, reason))
-    return not stop.is_set()
+    if stop.is_set():
+        return False
+    if mode == "auto" and not rising and not reached:
+        return CAST_NO_RISE
+    if not reached or (mode == "auto" and not rising):
+        return CAST_UNCONFIRMED
+    return True
 
 
 def reel_region():
@@ -538,15 +595,34 @@ def reel_region():
     return preset.get("reel_region", CFG["reel_region"])
 
 
-def shake(inp, scr, stop):
-    phase("Shake")
+def capture_region():
+    # A borda de baixo pode ficar fora da faixa original em tela cheia.
+    # Não amplie uma seleção do usuário nem altere Normal e Merlin.
+    preset = CFG["presets"].get(CFG["rod"], {})
+    return preset_region(preset, general=CFG["rod"] == "general")
+
+
+def preset_region(preset, general=False):
+    area = preset.get("reel_region", CFG["reel_region"])
+    if ((general or preset.get("shapes")) and "reel_region" not in preset
+            and tuple(area) == tuple(DEFAULTS["reel_region"])):
+        x, y, width, height = area
+        return (x, y, width, height + .024)
+    return area
+
+
+def shake(inp, scr, stop, unconfirmed=False):
+    phase(tr("Verificando lançamento") if unconfirmed else "Shake")
     start = time.monotonic() + CFG["shake_start_delay"]
     next_press = start
     sent = 0
     until_reel = CFG["shake_mode"] == "until_reel"
     deadline = start + CFG["shake_timeout"] if until_reel else None
+    if unconfirmed:
+        deadline = min(deadline if deadline is not None else float("inf"), start + 2.5)
+        log(tr("Lançamento incerto. Verificação de até {:g} s.").format(deadline - start))
     while not stop.is_set():
-        d = detect(scr.grab_region(reel_region()))
+        d = detect(scr.grab_region(capture_region()))
         if d and d["fish_x"] is not None:
             log(tr("Minigame detectado após {} Enter.").format(sent))
             return True
@@ -561,7 +637,8 @@ def shake(inp, scr, stop):
             sent += 1
             next_press = time.monotonic() + CFG["shake_interval"]
             if not until_reel and sent >= CFG["shake_presses"]:
-                deadline = time.monotonic() + CFG["reel_wait_timeout"]
+                after_presses = time.monotonic() + CFG["reel_wait_timeout"]
+                deadline = min(deadline, after_presses) if unconfirmed else after_presses
                 log(tr("{} Enter enviados. Aguardando a barra.").format(sent))
         stop.wait(.015)
     return False
@@ -572,37 +649,44 @@ def reel(inp, scr, stop):
     if CFG["rod"] == "merlin":
         log(tr("Merlin’s Staff • acompanhando a barra branca ou rosa."))
     elif CFG["rod"] == "general":
-        log(tr("Geral • detecção automática de barra branca ou rosa."))
+        log(tr("Geral • detecção por cores e contornos da barra e do peixe."))
     precise = CFG["precision"]
     ctl = PrecisionController() if precise else Controller()
     if precise:
         log(tr("Precisão máxima • acompanhando a velocidade do peixe e da barra."))
-    start = last_seen = time.monotonic()
-    last_fish, last_fish_t = None, 0.0
+    start = last_seen = last_motion = time.monotonic()
+    position = None
     try:
         while not stop.is_set():
-            d = detect(scr.grab_region(reel_region()), tracking=precise)
+            d = detect(scr.grab_region(capture_region()), tracking=precise)
             now = time.monotonic()
-            if stop.is_set() or now - start >= CFG["reel_timeout"]:
+            if stop.is_set():
                 return False
-            if d is None:
-                if now - last_seen > (min(.085, CFG["gap_keep"]) if precise else CFG["gap_keep"]):
+            if now - start >= CFG["reel_timeout"]:
+                log(tr("Tempo de recolhimento esgotado."))
+                return False
+            if d is None or d["fish_x"] is None:
+                # Um reflexo claro pode sobreviver à saída do minigame.
+                # Somente o par barra + marcador renova o tempo de atividade.
+                if d is not None and not precise and position is not None and now - last_seen < .4:
+                    inp.hold(ctl.step(d["bar_c"], position[0], d["bar_r"] - d["bar_l"], now))
+                elif now - last_seen > (min(.085, CFG["gap_keep"]) if precise else CFG["gap_keep"]):
                     inp.hold(False)
-                if now - last_seen >= CFG["reel_end_grace"]:
+                grace = CFG["reel_end_grace"]
+                if d is not None:
+                    grace = max(grace, .65)
+                if now - last_seen >= grace:
                     return True
             else:
                 last_seen = now
-                if d["fish_x"] is not None:
-                    last_fish, last_fish_t = d["fish_x"], now
-                if precise:
-                    if d["fish_x"] is not None:
-                        inp.hold(ctl.step(d["bar_c"], last_fish, d["bar_r"] - d["bar_l"] + 1, now))
-                    elif now - last_fish_t > min(.085, CFG["gap_keep"]):
-                        inp.hold(False)
-                elif last_fish is not None and now - last_fish_t < .4:
-                    inp.hold(ctl.step(d["bar_c"], last_fish, d["bar_r"] - d["bar_l"], now))
-                else:
-                    inp.hold(False)
+                current = (d["fish_x"], d["bar_l"], d["bar_r"])
+                if position is None or any(abs(a - b) >= 2 for a, b in zip(current, position)):
+                    position, last_motion = current, now
+                elif now - last_motion >= 8:
+                    log(tr("Peixe e barra imóveis por 8 s."))
+                    return False
+                width = d["bar_r"] - d["bar_l"] + int(precise)
+                inp.hold(ctl.step(d["bar_c"], d["fish_x"], width, now))
             stop.wait(CFG["loop_sleep"])
     finally:
         inp.hold(False)
@@ -668,32 +752,58 @@ def session(stop, navigate):
             navigate.set()
             log(tr("Tecla de navegação enviada."))
         while not stop.is_set():
-            if not cast(inp, scr, stop):
-                return
-            if shake(inp, scr, stop):
-                if reel(inp, scr, stop) and not stop.is_set():
-                    fails = 0
-                    phase(tr("Fim do ciclo"))
-                    completed += 1
-                    report("cycle", 1)
-                    # Pare no motor antes do próximo lançamento, mesmo com pausa zero.
-                    if limit is not None and completed >= limit:
-                        log(tr("Limite de ciclos atingido • {}/{}").format(completed, limit))
+            try:
+                # Após uma falha, confira se a pesca apareceu tarde ou ainda
+                # está em curso antes de enviar outro clique de lançamento.
+                active = None
+                if fails:
+                    active = detect(scr.grab_region(capture_region()), tracking=CFG["precision"])
+                    if stop.is_set():
                         return
-                    if stop.wait(CFG["after_catch_wait"]):
+                if active is not None and active["fish_x"] is not None:
+                    log(tr("Minigame encontrado. Retomando sem lançar."))
+                    ready = True
+                else:
+                    result = cast(inp, scr, stop)
+                    if not result or stop.is_set():
                         return
-                    use_items(inp, stop, schedule)
-                    continue
-                if not stop.is_set():
-                    log(tr("Limite de recolhimento atingido. Pausa por segurança."))
-                return
+                    if result is CAST_NO_RISE and completed and not fails:
+                        # O clique pode ter chegado durante a animação da captura.
+                        # Só a primeira repetição é rápida. A próxima iteração
+                        # verifica se o minigame já apareceu antes de clicar.
+                        log(tr("Sem subida após a pesca. Vou verificar a tela e tentar de novo."))
+                        ready = False
+                    else:
+                        ready = shake(inp, scr, stop, result in (CAST_NO_RISE, CAST_UNCONFIRMED))
+                if stop.is_set():
+                    return
+                finished = ready and reel(inp, scr, stop)
+            except CaptureError as exc:
+                # Nunca repetir cliques da hotbar em caso de erro de captura.
+                inp.hold(False)
+                log(tr("Falha na captura: {}").format(exc))
+                finished = False
             if stop.is_set():
                 return
-            fails += 1
-            log(tr("Sem minigame • {}/{}").format(fails, CFG['max_fails']))
-            if fails >= CFG["max_fails"]:
-                log(tr("Limite de falhas. Confira a área e a navegação do Roblox."))
+            if not finished:
+                fails += 1
+                if fails >= CFG["max_fails"]:
+                    log(tr("Limite de falhas. Confira a área e a navegação do Roblox."))
+                    return
+                phase(tr("Recuperando pesca • falha {}/{}").format(fails, CFG["max_fails"]))
+                if stop.wait(min(.45 * fails, 2.)):
+                    return
+                continue
+            fails = 0
+            phase(tr("Fim do ciclo"))
+            completed += 1
+            report("cycle", 1)
+            if limit is not None and completed >= limit:
+                log(tr("Limite de ciclos atingido • {}/{}").format(completed, limit))
                 return
+            if stop.wait(CFG["after_catch_wait"]):
+                return
+            use_items(inp, stop, schedule)
     finally:
         inp.close()
 
@@ -716,7 +826,7 @@ def cmd_watch():
     try:
         while True:
             t = time.monotonic()
-            img = scr.grab_region(reel_region())
+            img = scr.grab_region(capture_region())
             ms = (time.monotonic() - t) * 1000
             print(f"[{ms:3.0f} ms] " + _fmt(detect(img)))
             time.sleep(0.2)
@@ -741,7 +851,7 @@ def cmd_test():
     from PIL import Image, ImageDraw
 
     full = np.array(Image.open(sys.argv[2]).convert("RGB"))
-    crop = crop_region(full, reel_region())
+    crop = crop_region(full, capture_region())
     d = detect(crop)
     print("recorte:", crop.shape[1], "x", crop.shape[0])
     print(_fmt(d))
@@ -763,7 +873,7 @@ def cmd_probe():
     scr = Screen()
     print("Abra o minigame; capturando em 4s...")
     time.sleep(4)
-    img = scr.grab_region(reel_region())
+    img = scr.grab_region(capture_region())
     d = detect(img)
     if d is None:
         print("minigame nao detectado")

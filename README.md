@@ -28,3 +28,11 @@ Abra a HUD, selecione a vara, equipe-a no jogo e deixe o Roblox em foco. **F8** 
 A configuração inicial usa inglês, AMOLED, modo Geral e precisão ativada. Os ajustes ficam em `ajustes.json` na pasta do programa. Faça uma cópia antes de substituir a pasta durante uma atualização.
 
 Confira as regras do jogo antes de usar automação. O uso pode resultar em penalidades na conta.
+
+## Skins, recuperação e métricas
+
+O modo Geral procura a barra e o marcador por cor e por contorno, inclusive em faixas com reflexo metálico. No editor de perfis, use **Testar imagem** para conferir a leitura, escolher cores na captura ou ajustar a tolerância do marcador. Perfis antigos mantêm a busca por cor até você ativar os contornos.
+
+Se o lançamento falhar, o macro verifica se o minigame apareceu com atraso antes de tentar novamente. A HUD mostra o tempo ativo e a média de ciclos por minuto. O contador registra o fim do minigame, mesmo quando o peixe escapa.
+
+Para contribuir, consulte o [guia de manutenção e testes](MANUTENCAO.md).

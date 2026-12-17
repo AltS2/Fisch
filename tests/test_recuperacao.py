@@ -1,0 +1,219 @@
+"""Simula o jogo sem abrir dispositivos, alterar ajustes ou esperar em tempo real."""
+from copy import deepcopy
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+import fisch as f
+
+
+class Jogo:
+    w, h = 1920, 1080
+    e = SimpleNamespace(KEY_ENTER=28)
+
+    def __init__(self):
+        self.t = 0.
+        self.down = self.stopped = self.closed = False
+        self.events = []
+        self.empty = np.zeros((80, 400, 3), np.uint8)
+        self.light = self.empty.copy()
+        self.light[20:60, 100:280] = 240
+        self.fish = self.light.copy()
+        self.fish[8:72, 210:218] = [67, 75, 91]
+        self.image = self.empty
+
+    def monotonic(self):
+        return self.t
+
+    def is_set(self):
+        return self.stopped
+
+    def wait(self, delay):
+        self.t += delay
+        if self.t > 90:
+            raise AssertionError("sessão sem progresso")
+        return self.stopped
+
+    def grab_region(self, region):
+        return self.image
+
+    def hold(self, down):
+        if self.down != down:
+            self.events.append((self.t, down))
+        self.down = down
+
+    def tap(self, key, delay=.02):
+        self.wait(delay)
+
+    def close(self):
+        self.closed = True
+        self.hold(False)
+
+
+class Recuperacao(unittest.TestCase):
+    def setUp(self):
+        self.game = g = Jogo()
+        self.messages = []
+        self.enterContext(patch.multiple(
+            f, time=g, Input=lambda: g, Screen=lambda: g,
+            report=lambda k, v: self.messages.append((k, v)),
+            CFG=dict(deepcopy(f.DEFAULTS), precision=True, rod="general",
+                     reel_timeout=600, loop_sleep=.04, shake_start_delay=.1,
+                     reel_end_grace=.3, max_fails=2)))
+
+    def test_faixa_clara_sem_peixe_nao_prende_ciclo(self):
+        g = self.game
+        self.assertIsNone(f.detect(g.light, tracking=True)["fish_x"])
+        g.grab_region = lambda area: g.fish if g.t < .25 else g.light
+        self.assertTrue(f.reel(g, g, g))
+        self.assertLess(g.t, 2.)
+        self.assertFalse(g.down)
+
+    def test_lancamento_ignorado_repete_sem_contar_ciclo(self):
+        g = self.game
+        f.session(g, g)
+        starts = [t for t, down in g.events if down]
+        self.assertEqual(len(starts), 2)
+        self.assertLess(starts[1], 5.)
+        self.assertNotIn(("cycle", 1), self.messages)
+        self.assertTrue(g.closed and not g.down)
+
+    def test_minigame_congelado_nao_contabiliza_ciclo(self):
+        g = self.game
+        g.image = g.fish
+        f.session(g, g)
+        self.assertLess(g.t, 25.)
+        self.assertTrue(g.closed and not g.down)
+        self.assertNotIn(("cycle", 1), self.messages)
+
+    def test_perda_breve_e_peixe_lento(self):
+        g = self.game
+        def frame(area):
+            if .2 < g.t < .35:
+                return g.light
+            if g.t > 12:
+                return g.empty
+            return np.roll(g.fish, int(g.t * 2), axis=1)
+        g.grab_region = frame
+        self.assertTrue(f.reel(g, g, g))
+        self.assertGreater(g.t, 12.)
+        self.assertFalse(g.down)
+
+    def test_modo_tempo_preserva_shake_longo(self):
+        g = self.game
+        f.CFG.update(cast_mode="time", infinite=False, cycle_limit=1)
+        g.grab_region = lambda area: g.fish if 7 < g.t < 8 else g.empty
+        f.session(g, g)
+        self.assertEqual(self.messages.count(("cycle", 1)), 1)
+        self.assertEqual(sum(t < 7 and down for t, down in g.events), 1)
+
+    def test_limite_de_recolhimento_transitorio(self):
+        g = self.game
+        f.CFG.update(reel_timeout=1., infinite=False, cycle_limit=1, cast_mode="time")
+        g.grab_region = lambda area: g.fish if g.t < 3 else g.empty
+        f.session(g, g)
+        self.assertEqual(self.messages.count(("cycle", 1)), 1)
+        self.assertTrue(g.closed and not g.down)
+
+    def test_segundo_lancamento_ignorado_e_terceiro_aceito(self):
+        g = self.game
+        f.CFG.update(infinite=False, cycle_limit=2)
+        casts = []
+        def frame(area):
+            if area == f.CFG["cast_region"]:
+                if not casts or g.t - casts[-1] > 1.:
+                    casts.append(g.t)
+                return g.empty
+            age = g.t - casts[-1]
+            return g.fish if len(casts) in (1, 3) and 1.1 < age < 1.8 else g.empty
+        g.grab_region = frame
+        f.session(g, g)
+        self.assertEqual(len(casts), 3)
+        self.assertLess(casts[2] - casts[1], 5.)
+        self.assertEqual(self.messages.count(("cycle", 1)), 2)
+        self.assertTrue(g.closed and not g.down)
+
+    def test_minigame_tardio_sem_lancamento_extra(self):
+        g = self.game
+        f.CFG.update(infinite=False, cycle_limit=1)
+        g.grab_region = lambda area: g.fish if 3.7 < g.t < 5 else g.empty
+        f.session(g, g)
+        self.assertEqual(self.messages.count(("cycle", 1)), 1)
+        self.assertEqual(sum(value == "Lançamento" for kind, value in self.messages
+                             if kind == "phase"), 1)
+
+    def test_falha_temporaria_da_captura_durante_clique(self):
+        g = self.game
+        f.CFG.update(infinite=False, cycle_limit=1)
+        def frame(area):
+            if area == f.CFG["cast_region"]:
+                raise f.CaptureError("KWin")
+            self.assertEqual(g.events[:2], [(0., True), (0., False)])
+            return g.fish if g.t < 1.5 else g.empty
+        g.grab_region = frame
+        f.session(g, g)
+        self.assertEqual(self.messages.count(("cycle", 1)), 1)
+        self.assertTrue(g.closed and not g.down)
+
+    def test_pausa_manual_durante_recuperacao(self):
+        g = self.game
+        def wait(delay):
+            g.t += delay
+            if delay == .45:
+                g.stopped = True
+            return g.stopped
+        g.wait = wait
+        f.session(g, g)
+        self.assertTrue(g.closed and g.stopped and not g.down)
+        self.assertEqual([v for t, v in g.events], [True, False])
+
+    def test_captura_indisponivel_nao_repete_cliques(self):
+        g = self.game
+        def failed(area):
+            raise f.CaptureError("KWin")
+        g.grab_region = failed
+        f.session(g, g)
+        self.assertTrue(g.closed and not g.down)
+        self.assertEqual([v for t, v in g.events], [True, False])
+        self.assertNotIn(("cycle", 1), self.messages)
+
+    def test_limite_com_leituras_parciais_nao_espera_shake_de_30s(self):
+        g = self.game
+        f.CFG.update(rod="merlin", shake_timeout=30, cast_hold_max=1.5)
+        def frame(area):
+            g.wait(.02)
+            return g.empty
+        g.grab_region = frame
+        with patch.object(f.lancamento, "track", return_value=(1, 1, 9, 70)), \
+                patch.object(f.lancamento, "fill", side_effect=lambda *args: min(.51, .2 + g.t * .5)):
+            f.session(g, g)
+        starts = [t for t, down in g.events if down]
+        self.assertTrue(any("limite de segurança" in msg for k, msg in self.messages if k == "log"))
+        self.assertEqual(len(starts), 2)
+        self.assertLess(starts[1], 5.)
+        self.assertNotIn(("cycle", 1), self.messages)
+
+    def test_barra_estatica_apos_ciclo_relanca_sem_shake_longo(self):
+        g = self.game
+        f.CFG.update(rod="merlin", infinite=False, cycle_limit=2, after_catch_wait=0.)
+        starts = []
+        def frame(area):
+            if area == f.CFG["cast_region"]:
+                if not starts or g.events[-1][0] != starts[-1]:
+                    starts.append(g.events[-1][0])
+                g.wait(.02)
+                return g.empty
+            g.wait(.04)
+            return g.fish if len(starts) in (1, 3) and g.t - starts[-1] < 1.8 else g.empty
+        g.grab_region = frame
+        def level(*args):
+            return .42 if len(starts) == 2 else min(1., g.t - starts[-1])
+        with patch.object(f.lancamento, "track", return_value=(1, 1, 9, 70)), \
+                patch.object(f.lancamento, "fill", side_effect=level):
+            f.session(g, g)
+        self.assertEqual(len(starts), 3)
+        self.assertLess(starts[2] - starts[1], 1.6)
+        self.assertAlmostEqual(starts[1], 2.1, delta=.12)
+        self.assertEqual(self.messages.count(("cycle", 1)), 2)
+        self.assertFalse(g.down)

@@ -1,0 +1,90 @@
+"""Testes da HUD com relógio controlado, sem teclado nem cliques reais."""
+import os
+import unittest
+from copy import deepcopy
+from unittest.mock import patch
+
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
+
+import fisch
+import hud
+
+
+class Metricas(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = hud.W.QApplication.instance() or hud.W.QApplication([])
+
+    def setUp(self):
+        self.now = 100.
+        self.enterContext(patch.object(hud, "monotonic", lambda: self.now, create=True))
+        self.enterContext(patch.object(hud.evdev, "list_devices", return_value=[]))
+        self.enterContext(patch.multiple(fisch, report=None, CFG=deepcopy(fisch.DEFAULTS)))
+        self.window = hud.Window(fisch)
+        self.window.timer.stop()
+        self.addCleanup(self.window.close)
+
+    def start(self):
+        self.window.busy = True
+        self.window.stop.clear()
+        fisch.report("started", self.now)
+        self.window.poll()
+
+    def test_pausa_retomada_e_media(self):
+        w = self.window
+        self.assertEqual(w.elapsed.text(), "00:00:00")
+        self.assertEqual(w.rate.text(), "0,00")
+        self.start()
+        self.now += 60
+        for _ in range(5):
+            fisch.report("cycle", 1)
+        w.poll()
+        self.assertEqual((w.total.text(), w.elapsed.text(), w.rate.text()), ("5", "00:01:00", "5,00"))
+        w.toggle()
+        self.now += 80
+        fisch.report("done", self.now)
+        w.poll()
+        self.assertEqual((w.elapsed.text(), w.rate.text()), ("00:01:00", "5,00"))
+        self.start()
+        self.now += 60
+        w.poll()
+        self.assertEqual((w.elapsed.text(), w.rate.text()), ("00:02:00", "2,50"))
+        hud.set_language("en_US")
+        fisch.CFG["language"] = "en_US"
+        w.refresh_text()
+        self.assertEqual(w.rate.text(), "2.50")
+
+    def test_zerar_sem_alterar_limite(self):
+        w = self.window
+        self.start()
+        self.now += 18
+        fisch.report("cycle", 1)
+        w.reset.click()
+        w.poll()
+        self.assertEqual(w.session_cycles, 1)
+        self.assertEqual((w.total.text(), w.elapsed.text(), w.rate.text()), ("0", "00:00:00", "0,00"))
+        self.now += 30
+        fisch.report("cycle", 1)
+        fisch.report("done", self.now)
+        self.now += 5
+        w.poll()
+        self.assertEqual((w.elapsed.text(), w.rate.text()), ("00:00:30", "2,00"))
+        w.reset.click()
+        self.now += 100
+        w.poll()
+        self.assertEqual((w.total.text(), w.elapsed.text(), w.rate.text()), ("0", "00:00:00", "0,00"))
+
+    def test_inicio_apos_preparacao_e_parada_automatica(self):
+        w = self.window
+        def session(stop, navigate):
+            self.now += 90061.25
+            fisch.report("cycle", 1)
+        def wait(delay):
+            self.now += delay
+            return False
+        with patch.object(fisch, "session", session), patch.object(w.stop, "wait", wait):
+            w.worker(10)
+        self.now += 9
+        w.poll()
+        self.assertEqual(w.elapsed.text(), "25:01:01")
+        self.assertEqual(w.total.text(), "1")

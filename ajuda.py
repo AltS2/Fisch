@@ -17,8 +17,8 @@ TIPS = {
         "Compensa o atraso do clique. Se a barra já estiver descendo quando o clique soltar, aumente aos poucos. 0.01 s adianta 10 ms.",
         "Compensates for click delay. If the meter is already falling at release, increase this a little. 0.01 s means 10 ms earlier."),
     "cast_hold": (
-        "Duração do clique no modo Tempo fixo. Nos modos Automática e Barra marcada, é a espera de reserva se não houver leitura.",
-        "How long to hold in Fixed time mode. Automatic and Marked bar also use this as a fallback if the meter cannot be read."),
+        "Duração do clique no modo Tempo fixo. Na busca automática, é o limite sem subida da barra. No modo marcado, vale se não houver leitura.",
+        "How long to hold in Fixed time mode. Also limits the wait for a rise in Automatic mode or a reading in Marked bar mode."),
     "cast_hold_max": (
         "Tempo máximo para segurar o clique enquanto procura o alvo. Evita ficar preso se a barra sumir.",
         "Longest time to hold the click while looking for the target. This prevents a stuck click if the meter disappears."),
@@ -44,8 +44,8 @@ TIPS = {
         "Pausa entre os Enters do Shake. Um número menor envia mais rápido. Aumente se o jogo estiver ignorando teclas.",
         "Pause between Enter presses during Shake. Smaller values press faster. Increase it if the game misses presses."),
     "shake_timeout": (
-        "Por quanto tempo insistir no Shake contínuo. Se a barra não aparecer, o macro tenta lançar de novo ou pausa ao atingir o limite de falhas.",
-        "How long to keep trying in continuous Shake mode. If the bar does not appear, the macro retries or pauses at the failure limit."),
+        "Por quanto tempo insistir no Shake contínuo. Um lançamento incerto tem até 2,5 s de verificação. Sem subida após uma pesca, a primeira repetição é rápida.",
+        "How long to keep trying in continuous Shake mode. Unconfirmed casts get up to 2.5 s. If the meter never rises after a catch, the first retry is faster."),
     "shake_presses": (
         "Máximo de Enters no modo de quantidade fixa. Se o minigame começar antes, o envio para na hora.",
         "Maximum Enter presses in fixed count mode. Presses stop sooner if the minigame starts."),
@@ -107,8 +107,8 @@ TIPS = {
         "Quanto tempo manter o clique se a barra sumir por um instante. Na precisão máxima, a espera é limitada a 0,085 s.",
         "How long to keep holding when the bar briefly disappears. Maximum precision caps this wait at 0.085 s."),
     "reel_timeout": (
-        "Tempo máximo para uma única pesca. Se o minigame demorar mais, o macro solta o clique e pausa.",
-        "Time limit for one catch. If the minigame lasts longer, the macro releases the mouse and pauses."),
+        "Tempo máximo para uma única pesca. Ao atingir o limite, o macro solta o clique e verifica se deve retomar ou lançar de novo.",
+        "Time limit for one catch. At the limit, the macro releases the mouse and checks whether to resume or recast."),
     "language": (
         "Muda o idioma dos menus, das dicas e das novas mensagens do registro ao salvar.",
         "Changes the language of menus, tips and new log messages when you save."),
@@ -128,11 +128,11 @@ TIPS = {
         "Por quanto tempo a barra precisa ficar ausente para a pesca terminar. Aumente se o macro encerrar a pesca durante uma falha breve de leitura.",
         "How long the bar must stay missing before a catch ends. Increase it if a brief missed reading ends a catch too early."),
     "after_catch_wait": (
-        "Pausa extra depois de confirmar o fim da pesca, antes de verificar os itens e lançar de novo. Não inclui o tempo de usar itens.",
-        "Extra pause after a catch ends, before checking items and casting again. Time spent using items is separate."),
+        "Pausa extra depois de confirmar o fim da pesca, antes de verificar os itens e lançar de novo. Use 0 para lançar assim que a pesca terminar e os itens pendentes forem usados.",
+        "Extra pause after a catch ends, before checking items and casting again. Use 0 to cast as soon as the catch ends and any due items have been used."),
     "max_fails": (
-        "Quantas tentativas seguidas sem encontrar o minigame fazem o macro pausar. Uma pesca concluída reinicia essa contagem.",
-        "How many consecutive attempts without finding the minigame cause a pause. A completed catch resets this count."),
+        "Quantas falhas seguidas de lançamento, leitura ou recolhimento fazem o macro pausar. Uma pesca concluída reinicia essa contagem.",
+        "How many consecutive cast, capture or reeling failures cause a pause. A completed catch resets this count."),
     "mark_cast": (
         "Abra uma captura e arraste sobre o interior da barra vertical. Para detectar por cor, selecione somente a região do alvo.",
         "Open a screenshot and drag over the inside of the vertical meter. For color detection, select only the target area."),
@@ -145,12 +145,15 @@ TIPS = {
     "infinite": (
         "Continua pescando sem limite de ciclos. Você ainda pode pausar pelo atalho e os limites de segurança continuam valendo.",
         "Keeps fishing without a cycle limit. You can still pause with the shortcut and safety limits remain active."),
+    "stats": (
+        "A média divide os ciclos concluídos pelos minutos ativos, sem contar a espera inicial e as pausas. Um ciclo pode terminar mesmo se o peixe escapar.",
+        "The average divides completed cycles by active minutes, excluding the start delay and pauses. A cycle can end even if the fish escapes."),
     "reset": (
-        "Zera o total mostrado na janela. Não muda o limite da sessão nem os contadores de itens.",
-        "Clears the displayed total. The session limit and item counters stay unchanged."),
+        "Zera os ciclos exibidos, o tempo ativo e a média. O limite da sessão e os contadores de itens continuam iguais.",
+        "Resets the displayed cycles, active time and average. The session limit and item counters stay unchanged."),
     "rod": (
-        "Escolha como reconhecer a barra. Normal procura branco, Merlin aceita branco e rosa e Geral combina os dois. Selecione um perfil próprio para outras cores.",
-        "Choose how to find the bar. Normal looks for white, Merlin accepts white and pink, and General combines both. Use a custom preset for other colors."),
+        "Normal procura branco, Merlin aceita branco e rosa e Geral também reconhece skins pelos contornos da barra e do peixe.",
+        "Normal looks for white, Merlin accepts white and pink, and General also recognizes skins by the shape of the bar and fish marker."),
     "presets": (
         "Crie um perfil com a cor da sua barra. No menu de perfis personalizados, você pode editar ou excluir as varas que criou.",
         "Create a preset for your bar color. Use the custom rod presets menu to edit or delete rods you created."),
@@ -160,6 +163,18 @@ TIPS = {
     "calibrate": (
         "Captura o jogo após alguns segundos para você marcar a barra de lançamento. A marcação fica fixa, então prefira Automática se mudar o zoom.",
         "Captures the game after a few seconds so you can mark the casting meter. This area stays fixed, so use Automatic if you change zoom."),
+    "skin_shapes": (
+        "Procura os limites da barra e o desenho vertical do peixe mesmo em degradês. Se não encontrar os dois, tenta as cores do perfil.",
+        "Finds the bar edges and vertical fish marker even on gradients. If either is missing, it tries the preset colors."),
+    "skin_marker": (
+        "Escolha a cor da linha ou símbolo vertical do peixe para a busca por cor. Sem esta opção, vale a cor de Visão.",
+        "Pick the vertical fish line or symbol color for color matching. Otherwise the Vision color is used."),
+    "skin_tol": (
+        "Aceita variações na cor do marcador, independentemente da barra. Aumente aos poucos para evitar confundir o cenário com o peixe.",
+        "Allows marker color variations independently of the bar. Raise gradually to avoid matching scenery."),
+    "skin_test": (
+        "Teste uma captura da tela ou um recorte largo da faixa sem iniciar o macro. Clique na prévia para copiar cores. Salve o perfil para manter as mudanças.",
+        "Test a screenshot or wide track crop without starting the macro. Click the preview to sample colors. Save the preset to keep changes."),
     "preset_name": (
         "Digite um nome único de até 40 caracteres. Ele aparecerá na lista de varas da janela principal.",
         "Give the preset a unique name of up to 40 characters. It will appear in the main rod list."),
