@@ -1,3 +1,8 @@
 __pycache__/
 *.py[cod]
 .venv/
+
+# Registros locais de pesca e calibração
+/auditoria/
+/calibracoes/
+/ajustes.tmp

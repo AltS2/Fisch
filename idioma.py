@@ -13,6 +13,56 @@ def tr(text):
 
 
 ENGLISH = {
+    "Calibrar física": "Calibrate physics",
+    "Física inválida.": "Invalid physics model.",
+    "Usar física calibrada": "Use calibrated physics",
+    "Usar física própria neste perfil": "Use this preset’s own physics",
+    "Salvar e calibrar física…": "Save and calibrate physics…",
+    "Sem medição": "No measurement",
+    "Aceleração → {:.0f} / ← {:.0f} px/s² • atraso {:.0f} ms • R² {:.2f}":
+        "Acceleration → {:.0f} / ← {:.0f} px/s² • delay {:.0f} ms • R² {:.2f}",
+    "Padrão para todas as varas": "Default for all rods",
+    "Somente este perfil": "This preset only",
+    "Só comparar • não aplicar": "Compare only • do not apply",
+    "Destino": "Destination",
+    "Vara equipada": "Equipped rod",
+    "Padrão": "Default",
+    "Perfil": "Preset",
+    "Equipe a vara, volte ao jogo e deixe o cursor sobre a água. O macro lança, "
+    "faz o shake e mede até 3 pescas. Não clique durante o teste. Pode perder peixes.":
+        "Equip the rod, return to the game and place the cursor over water. The macro casts, "
+        "shakes and measures up to 3 catches. Do not click during the test. Fish may escape.",
+    "Mantenha o jogo em foco. Para parar, pressione {} ou volte à janela do Fisch.":
+        "Keep the game focused. Press {} or return to the Fisch window to stop.",
+    "Mantenha o jogo em foco. Volte à janela do Fisch para parar.":
+        "Keep the game focused. Return to the Fisch window to stop.",
+    "O teste usa Precisão máxima e salva recortes da barra. Uma medição válida substitui a física do destino escolhido.":
+        "The test uses maximum precision and saves bar crops. A valid measurement replaces the selected physics model.",
+    "Opções de física…": "Physics options…",
+    "{} recebido. Iniciando calibração.": "{} received. Starting calibration.",
+    "Calibração pronta. No jogo, pressione {}.": "Calibration ready. Press {} in the game.",
+    "Registro da calibração em {}": "Calibration log at {}",
+    "A barra de pesca não apareceu. Confira o jogo e os recortes salvos.":
+        "No reel bar detected. Check the game and saved crops.",
+    "Aguardar {}": "Wait for {}",
+    "Iniciar em 5 s": "Start in 5 s",
+    "Física calibrada desativada": "Calibrated physics disabled",
+    "Física própria": "Preset physics",
+    "Perfil sem medição • usando padrão": "Preset not measured • using default",
+    "Física padrão": "Default physics",
+    "Física original • sem medição": "Original physics • no measurement",
+    "Velocidade observada → {:.0f} / ← {:.0f} px/s • resistência {:.2f}/s":
+        "Observed speed → {:.0f} / ← {:.0f} px/s • drag {:.2f}/s",
+    "Aceleração vs. padrão → {:+.1%} / ← {:+.1%}. Repita para confirmar.":
+        "Acceleration vs. default → {:+.1%} / ← {:+.1%}. Repeat to confirm.",
+    "Só comparação. Física anterior mantida.": "Comparison only. Previous physics retained.",
+    "Física padrão salva.": "Default physics saved.",
+    "Física do perfil salva.": "Preset physics saved.",
+    "Medindo a física da barra": "Measuring bar physics",
+    "Calibrando física • tentativa {}/3": "Calibrating physics • attempt {}/3",
+    "Medições salvas em {}": "Measurements saved to {}",
+    "Dados insuficientes ou inconsistentes. Física anterior mantida.":
+        "Insufficient or inconsistent data. Previous physics retained.",
     "Área da pesca": "Catching area",
     "Calibrar pesca": "Calibrate catch",
     "Usar padrão": "Use default",

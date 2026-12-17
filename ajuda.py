@@ -1,6 +1,15 @@
 """Ajuda contextual por controle. Cada par contém português e inglês."""
 
 TIPS = {
+    "physics": (
+        "Clique e pressione a tecla indicada no jogo. Usa Precisão máxima, salva recortes da barra e atualiza a física padrão ou a do perfil com física própria. Para só comparar, abra Opções de física.",
+        "Click and press the indicated key in game. Uses maximum precision, saves bar crops and updates the default or the preset’s own physics. Open Physics options to compare only."),
+    "use_physics": (
+        "Aplica a física medida na frenagem e nos cliques curtos. Desmarque para voltar ao controle original sem apagar medições.",
+        "Uses measured physics for braking and short clicks. Uncheck to return to the original controls without deleting measurements."),
+    "own_physics": (
+        "Desmarcado, segue o padrão de todas as varas. Marque para usar a medição deste perfil. Até calibrar, ele segue o padrão.",
+        "Leave unchecked to follow the default for all rods. Check to use this preset’s own measurement. Until calibrated, it follows the default."),
     "preset_region": (
         "Marque a faixa inteira onde o peixe se move, incluindo a altura da linha cinza. Use uma captura da tela inteira. Usar padrão volta à área de Visão.",
         "Mark the full track the fish moves along, including the height of the gray line. Use a full-screen screenshot. Use default restores the Vision area."),
@@ -89,11 +98,11 @@ TIPS = {
         "Deixe marcado se segurar o clique move a barra para a direita. Desmarque se a vara funcionar ao contrário.",
         "Keep this checked if holding the mouse moves the bar right. Uncheck it if your rod moves the other way."),
     "lead": (
-        "No controle padrão, estima quanto a barra ainda vai andar. Aumente aos poucos se ela costuma passar do peixe antes de frear.",
-        "In standard tracking, estimates how far the bar will keep moving. Increase it gradually if the bar often overshoots the fish."),
+        "No controle padrão, ajusta quanto antecipar o movimento do peixe e da barra. Aumente aos poucos se ela costuma passar do peixe antes de frear.",
+        "In standard tracking, adjusts how far ahead to predict fish and bar movement. Increase it gradually if the bar often overshoots the fish."),
     "deadband_px": (
-        "Margem em pixels no centro da barra. Dentro dela o macro mantém o clique como está. Aumente se ele troca de direção sem parar.",
-        "Center margin in pixels. Inside it, the macro keeps the current mouse state. Increase it if the bar keeps changing direction."),
+        "Margem em pixels para dosar os cliques curtos perto do centro. Aumente para suavizar as correções ou diminua se a barra demorar a reagir.",
+        "Pixel margin for short clicks near the center. Raise it for gentler corrections or lower it if the bar reacts too slowly."),
     "deadband_frac": (
         "Margem que acompanha a largura da barra. 0.05 equivale a 5%. O controle padrão usa a maior entre esta margem e a de pixels.",
         "Margin based on bar width. 0.05 means 5%. Standard tracking uses the larger of this margin and the pixel margin."),
@@ -104,8 +113,8 @@ TIPS = {
         "Pausa entre leituras da pesca. Diminuir pode melhorar a reação e aumentar o uso do processador.",
         "Pause between readings while reeling. A shorter pause may improve reaction time and use more CPU."),
     "gap_keep": (
-        "Quanto tempo manter o clique se a barra sumir por um instante. Na precisão máxima, a espera é limitada a 0,085 s.",
-        "How long to keep holding when the bar briefly disappears. Maximum precision caps this wait at 0.085 s."),
+        "Quanto tempo manter o clique se a barra sumir por um instante. O limite é de 0,035 s durante os pulsos e de 0,085 s nas demais correções com precisão máxima.",
+        "How long to keep holding when the bar briefly disappears. The limit is 0.035 s during short pulses and 0.085 s for other corrections in maximum precision mode."),
     "reel_timeout": (
         "Tempo máximo para uma única pesca. Ao atingir o limite, o macro solta o clique e verifica se deve retomar ou lançar de novo.",
         "Time limit for one catch. At the limit, the macro releases the mouse and checks whether to resume or recast."),

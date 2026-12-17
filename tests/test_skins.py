@@ -129,3 +129,80 @@ class Editor(unittest.TestCase):
         self.assertEqual(reopened.marker_tol.value(), 6)
         self.assertIsNotNone(fisch.detect(scene()))
         reopened.reject()
+
+
+class Occlusion(unittest.TestCase):
+    def test_seta_junto_ao_marcador_nao_corta_a_borda(self):
+        self.enterContext(patch.object(fisch, "CFG", deepcopy(fisch.DEFAULTS)))
+        img = np.zeros((100, 806, 3), np.uint8)
+        img[19:59, 378:681] = 241
+        img[7:69, 398:408] = fisch.CFG["fish_rgb"]
+        img[23:55, 408:413] = 120
+        fisch.CFG["presets"] = {"custom:A": dict(rgb=[241]*3, tol=3, end=None)}
+        for rod in ("normal", "general", "merlin", "custom:A"):
+            with self.subTest(rod=rod):
+                fisch.CFG["rod"] = rod
+                d = fisch.detect(img, tracking=True)
+                self.assertEqual((d["bar_l"], d["bar_r"]), (378, 680))
+                # Sem marcador na lacuna, objetos separados devem continuar separados.
+                img[7:69, 398:408] = 0
+                img[7:69, 510:520] = fisch.CFG["fish_rgb"]
+                self.assertEqual(fisch.detect(img, tracking=True)["bar_l"], 413)
+                img[7:69, 510:520] = 0
+                img[19:59, 510:520] = 241
+                img[7:69, 398:408] = fisch.CFG["fish_rgb"]
+
+
+class Tracking(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.object(fisch, "CFG", dict(deepcopy(fisch.DEFAULTS), rod="general")))
+
+    def test_memoria_muda_cor_largura_e_posicao(self):
+        track = fisch.skins.Tracker()
+        first = scene(250, 300, 400)
+        track.read(first, 0, fisch.detect)
+        # Preserve as duas pontas, troque a paleta e desloque o marcador.
+        narrow = scene(363, 80, 0)
+        narrow[:, 363:403] = first[:, 250:290]
+        narrow[:, 403:443] = first[:, 510:550]
+        narrow[12:76, 411:419] = (48, 185, 244)
+        result = track.read(narrow[:, :, ::-1], .012, lambda im: None)
+        self.assertAlmostEqual(result["bar_c"], 402.5, delta=2)
+        self.assertAlmostEqual(result["fish_x"], 415, delta=2)
+        self.assertIsNone(track.read(np.zeros_like(first), .025, lambda im: None))
+
+    def test_salto_impossivel_nao_renova_rastreamento(self):
+        track = fisch.skins.Tracker()
+        track.read(scene(240, 300, 380), 0, fisch.detect)
+        jump = scene(550, 160, 635)
+        self.assertIsNone(track.read(jump, .008, fisch.detect))
+        self.assertAlmostEqual(track.read(jump, .25, fisch.detect)["bar_c"], 629.5, delta=2)
+
+    def test_sem_marcador_nao_reutiliza_peixe(self):
+        read = fisch.reel_reader(fisch.PrecisionController())
+        self.assertIsNotNone(read(scene(), 0))
+        missing = read(scene(fish=0), .01)
+        self.assertTrue(missing is None or missing["fish_x"] is None)
+        self.assertIsNone(read(None, .02))
+
+    def test_perfil_por_cor_respeita_paleta_e_rejeita_salto(self):
+        p = dict(rgb=[208, 50, 142], end=None, tol=0, fish_rgb=[48, 185, 244], fish_tol=3)
+        fisch.CFG.update(rod="custom:A", presets={"custom:A": p})
+        read = fisch.reel_reader(fisch.Controller())
+        first = scene()
+        first[24:64, 212:467] = p["rgb"]
+        self.assertIsNotNone(read(first, 0))
+        self.assertIsNone(read(np.roll(first, 1, 2), .01))
+        self.assertIsNone(read(np.roll(first, 100, 1), .02))
+        self.assertIsNotNone(read(np.roll(first, 100, 1), .3))
+
+    def test_marcador_da_moldura_nao_substitui_peixe_visivel(self):
+        track = fisch.skins.Tracker()
+        track.read(scene(250, 300, 400), 0, fisch.detect)
+        # O novo preenchimento exige redetecção, mas o marcador não mudou.
+        changed = scene(340, 120, 404)
+        changed[24:64, 340:460] = 235
+        changed[12:76, 400:408] = (48, 185, 244)
+        false = dict(bar_l=340, bar_r=459, bar_c=399.5, fish_x=20)
+        result = track.read(changed, .01, lambda im: false)
+        self.assertAlmostEqual(result["fish_x"], 404, delta=2)

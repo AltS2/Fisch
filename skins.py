@@ -177,3 +177,127 @@ def detect(img):
                 left, _, right = box[:3]
                 return dict(bar_l=left, bar_r=right-1, bar_c=(left+right-1)/2, fish_x=fish)
     return None
+
+
+class Tracker:
+    """Memória de três recortes verticais, limitada ao reel atual."""
+    def __init__(self, model=None, screen=1920, shapes=True):
+        self.shapes = shapes
+        self.last = None
+        self.speed = 0.
+        self.model = model
+        self.scale = screen / model["screen"] if model else 1.
+
+    @staticmethod
+    def _features(image):
+        # Intensidade independente da ordem dos canais. Amostrar linhas
+        # reduz o custo de procurar as duas bordas mesmo após encolhimento.
+        r, g, b = image[::4].transpose(2, 1, 0)
+        return (r.astype(np.int16) + g + b) // 3
+
+    @staticmethod
+    def _match(frame, patch, low, high, expected):
+        radius = len(patch)//2
+        low = max(radius, int(low))
+        high = min(len(frame)-radius, int(high)+1)
+        if low >= high:
+            return None
+        # Uma região uniforme não identifica um objeto, mesmo com erro zero.
+        contrast = np.abs(patch - patch.mean(axis=0)).mean()
+        if contrast < 2:
+            return None
+        loss = np.zeros(high-low, dtype=float)
+        for j, column in enumerate(patch, -radius):
+            loss += np.abs(frame[low+j:high+j] - column).sum(axis=1)
+        loss /= patch.size
+        i = int(np.argmin(loss + .015 * np.abs(np.arange(low, high)-expected)))
+        return low+i if loss[i] < .75*contrast else None
+
+    def _locate(self, frame, now, expected, tolerance, fish):
+        left = self._match(frame, self.left, 0, expected-5, expected-self.half)
+        right = self._match(frame, self.right, expected+5, len(frame), expected+self.half)
+        # Um marcador largo pode cobrir o preenchimento inteiro e deixar
+        # apenas o contorno externo da barra visível.
+        for offset, outer_l, outer_r in self.outlines:
+            if left is None:
+                outer = self._match(frame, outer_l, 0, expected-offset-5, expected-self.half-offset)
+                if outer is not None and outer < fish-8:
+                    left = outer+offset
+            if right is None:
+                outer = self._match(frame, outer_r, expected+offset+5, len(frame), expected+self.half+offset)
+                if outer is not None and outer > fish+8:
+                    right = outer-offset
+        if (left is not None and right is not None and right-left >= 9
+                and abs((left+right)/2-expected) <= tolerance):
+            return dict(bar_l=left, bar_r=right, bar_c=(left+right)/2, fish_x=fish,
+                        source="edges")
+        # Uma seta pode ocultar uma borda. Só recupere com a outra visível
+        # e o marcador próximo à posição prevista da borda ausente.
+        if now - self.confirmed <= .30:
+            for edge, side in ((left, 1), (right, -1)):
+                if edge is None:
+                    continue
+                center = edge + side*self.half
+                if abs(center-expected) <= tolerance and abs(fish-center-side*self.half) <= 24:
+                    return dict(bar_l=int(center-self.half), bar_r=int(center+self.half),
+                                bar_c=center, fish_x=fish, source="partial")
+                # Quando a largura muda de uma vez, a borda visível limita
+                # a largura nova apenas se o outro lado coincide com o peixe.
+                half = (expected-edge)*side
+                if now-self.confirmed <= .060 and 8 <= half < self.half-6 and abs(fish-expected-side*half) < 25:
+                    return dict(bar_l=round(expected-half), bar_r=round(expected+half),
+                                bar_c=expected, fish_x=fish, source="partial")
+        return None
+
+    def read(self, image, now, detect):
+        if image is None:
+            return None
+        dt = now-self.last if self.last is not None else 0.
+        active = 0 < dt < .12 and self.shape == image.shape
+        d = marker = None
+        if active:
+            expected = self.center + self.speed*dt
+            accel = max(self.model["left"], self.model["right"])*self.scale if self.model else 5000
+            tolerance = 6 + 350*dt + .5*accel*dt*dt
+        if self.shapes:
+            frame = self._features(image)
+            if active:
+                reach = 22 + 2400*dt
+                marker = self._match(frame, self.marker, self.fish-reach, self.fish+reach, self.fish)
+                if marker is not None:
+                    d = self._locate(frame, now, expected, tolerance, marker)
+        if d is None:
+            d = detect(image)
+            if d is None or d["fish_x"] is None:
+                return d
+            if active and abs(d["bar_c"]-expected) > tolerance:
+                return None
+            # Redetectar a barra não deve trocar um marcador ainda visível
+            # por uma decoração distante. Sem correspondência, aceite a virada.
+            if active and self.shapes and marker is None and abs(d["fish_x"]-self.fish) > reach:
+                # O preenchimento ao redor da linha também pode ter mudado.
+                marker = self._match(frame, self.marker[2:-2], self.fish-reach, self.fish+reach, self.fish)
+            if marker is not None and abs(d["fish_x"]-marker) > reach:
+                d = dict(d, fish_x=marker)
+            # Não reaprenda uma borda enquanto o marcador a encobre.
+            l, r, f = d["bar_l"], d["bar_r"], round(d["fish_x"])
+            if self.shapes and (not active or min(abs(l-f), abs(r-f)) > 25):
+                if min(l, f, len(frame)-1-r, len(frame)-1-f) < 7:
+                    return d
+                self.left = frame[l-4:l+5].copy()
+                self.right = frame[r-4:r+5].copy()
+                self.outlines = [(k, frame[l-k-1:l-k+2].copy(), frame[r+k-1:r+k+2].copy())
+                                 for k in (9, 6) if l > k and r+k+1 < len(frame)]
+                self.marker = frame[f-7:f+8].copy()
+            d = dict(d, source="detector")
+        if d["source"] != "partial":
+            self.confirmed = now
+        if active:
+            instant = (d["bar_c"]-self.center)/dt
+            self.speed += dt/(dt+.035)*(instant-self.speed)
+        else:
+            self.speed = 0.
+        self.center, self.fish = d["bar_c"], d["fish_x"]
+        self.half = (d["bar_r"]-d["bar_l"])/2
+        self.last, self.shape = now, image.shape
+        return d

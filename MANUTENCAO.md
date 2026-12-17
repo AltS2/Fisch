@@ -12,7 +12,7 @@ Para iniciar, use `/usr/bin/python3 fisch.py` na pasta do projeto. O bloco `__ma
 | Ordem das etapas, repetições e limite por sessão | `fisch.py` → `session`, `cast`, `shake`, `reel`, `use_items` |
 | Lançamento Perfect com distância ou ângulo diferentes | `lancamento.py` → `locate`, `track`, `fill`, `Peak` e o momento da soltura em `fisch.cast` |
 | Barra horizontal e marcador | `fisch.py` → `capture_region`, `detect` e variantes. Para contornos e reflexos, veja `skins.py` |
-| Barra detectada corretamente, mas movimento atrasado ou oscilando | `fisch.py` → `reel`, `Controller.step` e `PrecisionController.step` |
+| Barra detectada corretamente, mas movimento atrasado ou oscilando | `fisch.py` → `reel`, `Controller.step`, `PrecisionController.step` e `_PulseControl.drive` |
 | Criar, editar e testar varas | `hud.py` → `PresetEditor`, `SkinPreview`, `validate_presets` e métodos de `Window` |
 | Itens, intervalos e limites | `hud.HotbarDialog` edita, `hotbar.Schedule` agenda e `fisch.use_items` envia os comandos |
 | Aparência, idioma e ajuda (?) | `hud.py` → `apply_theme`, `GROUPS`, `Settings`. Traduções em `idioma.py` e dicas bilíngues em `ajuda.TIPS` |
@@ -29,6 +29,47 @@ O limite de ciclos recomeça a cada sessão. A HUD acumula os ciclos e o tempo a
 
 **Foco e segurança.** `Window.poll` solicita pausa ao voltar à janela do próprio macro. Isso não garante que o Roblox esteja em foco. `Screen` usa a interface D-Bus ScreenShot2 do KWin. `Input` usa evdev e UInput para gerar eventos reais. Verifique captura, detecção e envio de comandos separadamente ao investigar atrasos.
 
+## Controle durante o reel
+
+Normal, Merlin, Geral e Personalizado usam o mesmo controle de clique depois da detecção. Perto do centro, `_PulseControl.drive` alterna pressionar e soltar. Com o peixe e a barra parados, cada fase dura em torno de 20 ms, conforme o intervalo entre capturas. O controle usa o tempo decorrido para dosar os pulsos. A cada leitura, pode interromper a cadência para perseguir o peixe ou frear a barra. Quando a barra encolhe, a correção contínua entra mais perto do centro.
+
+Se o marcador e a seta encobrirem parte da barra, a detecção tenta unir os dois lados. Por até 85 ms, o controle pode estimar uma borda oculta pela posição da outra. Se os dois lados encolhem juntos, aceita a nova largura imediatamente.
+
+Os dois controles estimam a velocidade relativa entre peixe e barra e reduzem a faixa dos pulsos quando o peixe acelera. O padrão usa a antecipação e as margens manuais. **Precisão máxima** dá mais peso aos movimentos recentes nas viradas. Com física calibrada, parte de 190 ms de antecipação e ajusta a frenagem pela velocidade relativa. Sem modelo usa de 125 a 140 ms conforme a largura. A largura limita o deslocamento previsto do peixe nos dois casos. Se a imagem ou o marcador sumir durante os pulsos, o controle solta o clique na primeira leitura após 35 ms ou antes, conforme `gap_keep`.
+
+Durante o reel, os dois controles usam `tracking=True`. Assim, a detecção Normal aceita uma faixa mais estreita acompanhada do marcador. O início pelo shake continua exigindo a largura configurada em `bar_min_width` no modo Normal.
+
+### Frenagem progressiva e auditoria
+
+A correção proporcional e derivativa (PD) combina o erro de posição com a diferença de velocidade. Quando a barra se aproxima rápido demais, o controlador pode dosar a frenagem por pulsos (PWM), mesmo se o peixe estiver em movimento. A largura disponível e a velocidade relativa limitam essa suavização. Sem calibração, a extensão da faixa de pulsos só entra abaixo de 100 px/s de velocidade relativa e 160 px/s de velocidade do peixe. Com calibração, os pulsos podem ficar mais curtos durante a aproximação. Quando a correção necessária é grande, o comando passa a ser contínuo.
+
+Cada reel de pesca normal grava um JSON local em `auditoria/` após soltar o botão. A pasta mantém os 20 registros automáticos mais recentes, com até 30 mil decisões e 30 mil estados do botão por reel. Os arquivos não incluem imagens. `inputs` contém o primeiro estado enviado e as mudanças seguintes, com tempo em segundos desde o início do reel. `status` distingue fim detectado, interrupção, tempo esgotado e imagem congelada. O fim detectado não confirma uma captura.
+
+Em `decisions`, confira o tempo `t`, a posição medida e corrigida, as velocidades utilizadas em px/s, o horizonte em segundos, as posições projetadas e `predicted_error` (peixe menos barra, em pixels). `demand` varia de −1 para a esquerda a +1 para a direita. `down` é o estado do botão. `track_pwm` e `brake_pwm` indicam acompanhamento e frenagem por pulsos. `chase` e `brake` indicam força contínua. `lost` sinaliza perda de leitura e `reused_fish` indica uso da última posição conhecida.
+
+As calibrações guardam as decisões em cada tentativa do próprio JSON de `calibracoes/`. Durante a aquisição inicial (`acquire`), a perda de leitura e os pulsos de medição (`probe`), não há previsão do controlador. A rotação da auditoria de pesca não afeta esses arquivos.
+
+## Calibrar a física da vara
+
+**Calibrar física**, abaixo da seleção da vara, mede o movimento horizontal. **Calibrar lançamento** marca a área vertical. **Calibrar pesca** no editor de perfil marca a região da imagem.
+
+1. Selecione o modo ou perfil que reconhece a barra e clique em **Calibrar física · F7**. A janela minimiza. Com o jogo em foco, a vara equipada e o cursor sobre a água, pressione **F7** uma vez. Não clique durante a coleta. Para cancelar, use **F8** ou volte à janela do macro.
+2. O atalho de calibração só funciona depois de preparar o teste e tirar o foco da HUD. No Wayland, o KWin pode deixar de indicar que a janela está minimizada mesmo com o jogo em foco. Ao aceitar o atalho, a HUD registra “F7 recebido. Iniciando calibração.” antes de abrir a captura. Se F7 já servir para iniciar, pausar ou sair, o botão mostra F6 ou F5. Em **Opções de física…** há também **Iniciar em 5 s**, inclusive sem teclado disponível.
+3. O botão direto atualiza a física padrão, ou apenas a do perfil selecionado quando ele usa física própria. Em **Opções de física…** é possível escolher o destino, usar **Só comparar • não aplicar** ou informar o nome da vara para identificar o arquivo. O início direto usa o nome do modo ou perfil.
+4. O macro reconhece um reel já aberto ou lança e faz o shake. Em até três tentativas, alterna pulsos de medição e trechos de rastreamento em **Precisão máxima** por até 6 segundos a partir do primeiro deslocamento de 3 px (`motion_start`). O limite total por reel é o menor entre 9 segundos e o tempo limite configurado. A abertura imóvel fica fora da contagem de rastreamento. A precisão da pesca normal continua como configurada. Pode perder peixes. Não usa itens nem incrementa as métricas.
+5. Cada teste iniciado cria um JSON em `calibracoes/`, ao lado de `ajustes.json`. O nome contém data e hora UTC. Mesmo sem reel, confira `status`, `stage` e `attempts`. A pasta com o mesmo nome guarda até 60 PNGs da região horizontal durante a busca e a medição. O macro usa imagens já capturadas e grava os recortes depois de fechar os dispositivos. Mantenha o jogo em foco para não registrar outra janela. O registro `tracking` de cada tentativa conta leituras e acertos apenas durante os trechos de Precisão máxima. Só uma medição válida fora do modo de comparação substitui o modelo escolhido.
+
+Para comparar varas, repita cada medição pelo menos três vezes mantendo resolução, taxa de quadros, isca e encantamentos estáveis. Alterne as varas para identificar mudanças de latência. Compare a variação entre repetições da mesma vara com as diferenças entre varas. Resultados semelhantes em poucas varas ainda não demonstram uma física universal.
+
+**Perfis e reversão.** Perfis antigos ou novos sem personalização usam a física padrão. No editor, **Salvar e calibrar física…** salva e seleciona o perfil e abre a calibração individual. **Usar física própria neste perfil** alterna entre o modelo salvo e o padrão sem apagar os dados. Até existir um modelo próprio válido, vale o padrão. Sem padrão medido, vale o controle original. Em **Ajustes → Controle**, desmarque **Usar física calibrada** para suspender globalmente a aplicação dos modelos.
+
+### Como interpretar as medições
+
+- `fisch.calibrate_physics` coordena as tentativas e `measure_reel` registra, em cada `trial`, os `frames` no formato [tempo em segundos, centro da barra, largura, posição do peixe] e os `inputs` no formato [tempo em segundos, botão pressionado]. O tempo é relativo ao início de cada reel. `excluded` indica quadros sem estabilidade inicial ou perto das bordas. O arquivo inclui resolução, recorte, sentido do clique, modelo padrão de referência e resultado.
+- `fisica.fit` estima a aceleração em cada sentido em px/s², o amortecimento proporcional à velocidade em 1/s e o atraso efetivo entre comando e movimento observado. Esse atraso inclui o efeito da captura. O amortecimento não equivale ao atributo Resilience do jogo. A velocidade observada usa percentis 2 e 98 das velocidades médias. Não comprova um limite de velocidade do jogo.
+- O ajuste ignora o trecho inicial imóvel e janelas com grandes saltos ou falhas, inclusive na largura bruta. Calcula velocidades em intervalos de 100 ms para reduzir o efeito do arredondamento em pixels, ou 65 ms quando há menos de 2 segundos de movimento. Compara atrasos de 0 a 150 ms e reserva o trecho final para validação. Exige variação nos comandos e movimentos nos dois sentidos, com R² de pelo menos 0,55 na aceleração reservada. O indicador mede a qualidade do ajuste, não a taxa de captura de peixes.
+- `fisica.advance` simula o deslocamento sob comando constante depois do atraso. `fisica.braking` estima a distância até inverter o movimento. Com a física ativada e antecipação positiva, os dois controles projetam o efeito dos comandos recentes durante o atraso medido e estimam quando frear pela velocidade relativa. O tempo de frenagem usado após o atraso fica entre 60% e 150% da antecipação base. Os pulsos compensam a diferença de força entre os sentidos. O modelo é aproximado e usa a largura da tela de referência para reescalar distâncias.
+
 ## Como diagnosticar uma nova skin
 
 A entrada de `detect` é um recorte NumPy RGB de altura × largura × 3. As regiões são frações da tela na ordem x, y, largura, altura. As posições devolvidas são pixels relativos ao recorte. O resultado pode ser `None`, ou um dicionário com extremos inclusivos `bar_l` e `bar_r`, centro `bar_c` e marcador `fish_x`. O marcador pode estar ausente mesmo quando há barra.
@@ -36,6 +77,14 @@ A entrada de `detect` é um recorte NumPy RGB de altura × largura × 3. As regi
 - **Normal** procura a faixa branca e o marcador. **Merlin** aceita a mudança de branco para rosa e mede a largura atual.
 - **Geral** tenta Merlin, depois a geometria em `skins.detect` e por último Normal. A primeira leitura aceita vence. Se houver uma leitura incorreta, identifique qual etapa a devolveu.
 - **Personalizado** usa o perfil selecionado em `presets`. Com `shapes` ativo tenta a geometria antes das cores. Perfis antigos sem essa chave continuam usando cores. `rgb`, `end` e `tol` descrevem a faixa. `fish_rgb` e `fish_tol` permitem ajustar o marcador separadamente. O motor não percorre todos os perfis salvos.
+
+### Acompanhamento entre quadros
+
+`reel_reader` cria um `skins.Tracker` por reel, inclusive na calibração. Todos os modos verificam o deslocamento do centro com base na velocidade recente, no tempo entre imagens e na aceleração calibrada quando disponível. Uma mudança de resolução ou um intervalo de 120 ms sem leitura aceita reinicia a busca. O marcador pode virar rapidamente sem obedecer à física da barra.
+
+No modo Geral e em perfis com contornos, o rastreador guarda em memória pequenas amostras das duas bordas e do marcador. Compara intensidade, tolera mudanças de paleta e procura cada elemento separadamente. Quando a aparência muda demais, volta ao detector do perfil. Normal, Merlin e perfis apenas por cor mantêm seus critérios de cor.
+
+A chave `source` da auditoria distingue a detecção completa (`detector`), o acompanhamento de duas bordas (`edges`) e uma reconstrução (`partial`). Para reconstruir é preciso ver o marcador junto à borda ausente e identificar a outra borda. O rastreador pode reutilizar a largura por até 300 ms desde a última confirmação e inferir uma redução abrupta por até 60 ms. A calibração exclui essas estimativas do ajuste da física. O controle também mantém o filtro de 85 ms para perdas parciais de largura nas leituras completas. O botão de teste com imagem única não exercita a memória temporal.
 
 Em `skins.py`, `_metallic` procura reflexos quando a base se mistura ao fundo. `_rails` e `_boxes` procuram bordas horizontais alinhadas. `_marker` procura traços verticais que ultrapassam a faixa. Teste também com o peixe fora da barra, nas pontas, com a barra estreita e sem marcador. Uma imagem com ambos centralizados pode esconder um erro de rastreamento.
 
@@ -57,7 +106,9 @@ Na pasta do projeto, execute a suíte sem abrir o jogo ou iniciar o macro.
 QT_QPA_PLATFORM=offscreen /usr/bin/python3 -B -m unittest discover -s tests -v
 ```
 
-- `tests/test_recuperacao.py` cobre lançamentos ignorados, minigame tardio, falhas de captura e pausa.
+- `tests/test_fisica.py` cobre medições sintéticas, atrasos, pausa, atalhos, comparação, presets e persistência em diretório temporário.
+- `tests/test_controle.py` simula pulsos, arrancadas e oscilação com inércia e atraso de imagem. A física é aproximada.
+- `tests/test_recuperacao.py` cobre lançamentos ignorados, minigame tardio, barra que encolhe, perda do marcador, falhas de captura e pausa.
 - `tests/test_metricas.py` cobre tempo ativo, média e reinício dos contadores.
 - `tests/test_skins.py` cobre cenários sintéticos, contornos, cores e perfis.
 

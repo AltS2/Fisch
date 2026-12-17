@@ -1,5 +1,8 @@
 """Simula o jogo sem abrir dispositivos, alterar ajustes ou esperar em tempo real."""
 from copy import deepcopy
+from pathlib import Path
+import tempfile
+import json
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -56,11 +59,88 @@ class Recuperacao(unittest.TestCase):
         self.game = g = Jogo()
         self.messages = []
         self.enterContext(patch.multiple(
-            f, time=g, Input=lambda: g, Screen=lambda: g,
+            f, SETTINGS=Path(self.enterContext(tempfile.TemporaryDirectory()))/"cfg.json",
+            time=g, Input=lambda: g, Screen=lambda: g,
             report=lambda k, v: self.messages.append((k, v)),
             CFG=dict(deepcopy(f.DEFAULTS), precision=True, rod="general",
                      reel_timeout=600, loop_sleep=.04, shake_start_delay=.1,
                      reel_end_grace=.3, max_fails=2)))
+
+    def test_auditoria_do_reel(self):
+        g = self.game
+        g.grab_region = lambda area: g.fish if g.t < .35 else g.empty
+        self.assertTrue(f.reel(g, g, g))
+        path, = (f.SETTINGS.parent/"auditoria").glob("*.json")
+        record = json.loads(path.read_text())
+        self.assertEqual(record["inputs"], [list(ev) for ev in g.events])
+        self.assertIn("predicted_error", record["decisions"][0])
+        self.assertIn("bar_v", record["decisions"][0])
+        self.assertIn("fish_v", record["decisions"][0])
+        self.assertIn("lost", {row["reason"] for row in record["decisions"]})
+        self.assertFalse(g.down)
+
+    def test_falha_de_gravacao_nao_interrompe_reel(self):
+        g = self.game
+        g.grab_region = lambda area: g.fish if g.t < .2 else g.empty
+        with patch.object(f.fisica, "write_record", side_effect=OSError("sem espaço")):
+            self.assertTrue(f.reel(g, g, g))
+        self.assertFalse(g.down)
+
+    def test_auditoria_preserva_arquivos_alheios(self):
+        directory = f.SETTINGS.parent / "auditoria"
+        directory.mkdir()
+        other = directory / "outro.json"
+        other.touch()
+        for i in range(22):
+            f.save_reel(f.Controller(), 0, [], [], str(i))
+        self.assertTrue(other.exists())
+        files = sorted(directory.glob("reel-*.json"))
+        self.assertEqual(len(files), 20)
+        self.assertEqual(json.loads(files[0].read_text())["status"], "2")
+
+    def test_barra_que_encolhe_durante_reel_em_todos_os_modos(self):
+        f.CFG.update(loop_sleep=.01, presets={"custom:A": dict(rgb=[240]*3, end=None, tol=5)})
+        for rod in ("normal", "merlin", "general", "custom:A"):
+            for precise in (False, True):
+                with self.subTest(rod=rod, precise=precise):
+                    f.CFG.update(rod=rod, precision=precise)
+                    g = Jogo()
+                    small = np.zeros((80, 806, 3), np.uint8)
+                    small[20:60, 191:209] = 240
+                    if rod == "normal":
+                        self.assertIsNone(f.detect(small, tracking=True))
+                    small[8:72, 196:204] = f.CFG["fish_rgb"]
+                    if rod == "normal":
+                        self.assertIsNone(f.detect(small))
+
+                    def frame(area):
+                        if g.t < .1:
+                            return g.fish
+                        return small if g.t < 1 else g.empty
+
+                    g.grab_region = frame
+                    with patch.object(f, "time", g):
+                        self.assertTrue(f.reel(g, g, g))
+                    latest = max((f.SETTINGS.parent/"auditoria").glob("reel-*.json"))
+                    saved = json.loads(latest.read_text())
+                    self.assertEqual((saved["rod"], saved["precision"]), (rod, precise))
+                    self.assertGreater(g.t, 1.)
+                    self.assertGreater(sum(.3 < t < 1 and down for t, down in g.events), 5)
+                    self.assertFalse(g.down)
+
+    def test_perda_do_marcador_nao_prolonga_pulso(self):
+        for precise in (False, True):
+            with self.subTest(precise=precise):
+                f.CFG.update(rod="normal", precision=precise, loop_sleep=.01)
+                g = Jogo()
+                centered = g.light.copy()
+                centered[8:72, 186:194] = f.CFG["fish_rgb"]
+                # O marcador desaparece durante o primeiro clique.
+                g.grab_region = lambda area: g.light if g.events else centered
+                with patch.object(f, "time", g):
+                    self.assertTrue(f.reel(g, g, g))
+                self.assertEqual([down for t, down in g.events], [True, False])
+                self.assertLessEqual(g.events[1][0] - g.events[0][0], .045)
 
     def test_faixa_clara_sem_peixe_nao_prende_ciclo(self):
         g = self.game

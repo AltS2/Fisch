@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 from time import monotonic
 
+import fisica
 import hotbar
 from idioma import help_text, set_language, tr
 
@@ -51,6 +52,7 @@ GROUPS = {
     },
     "Controle": {
         "precision": "Precisão máxima",
+        "use_physics": "Usar física calibrada",
         "hold_moves_right": "Segurar move a barra para a direita",
         "lead": "Antecipação do movimento (s)",
         "deadband_px": "Margem central (px)",
@@ -218,9 +220,11 @@ def validate_presets(presets):
         if name.casefold() in names:
             raise ValueError(tr("Já existe um perfil com esse nome."))
         names.add(name.casefold())
-        optional = {"reel_region", "shapes", "fish_rgb", "fish_tol"}
+        optional = {"reel_region", "shapes", "fish_rgb", "fish_tol", "own_physics", "physics"}
         if (not isinstance(preset, dict) or set(preset) - optional != {"rgb", "end", "tol"}
                 or type(preset.get("shapes", False)) is not bool
+                or type(preset.get("own_physics", False)) is not bool
+                or ("physics" in preset and not fisica.valid(preset["physics"]))
                 or ("fish_rgb" in preset) != ("fish_tol" in preset)):
             raise ValueError(tr("Perfil inválido."))
         if "reel_region" in preset:
@@ -245,6 +249,10 @@ def validate(cfg, defaults):
     hotbar.validate_profiles(cfg["hotbar_presets"], cfg["hotbar_profile"])
     for key, default in defaults.items():
         value = cfg[key]
+        if key == "physics":
+            if value != {} and not fisica.valid(value):
+                raise ValueError(tr("Física inválida."))
+            continue
         if key in ("presets", "hotbar", "hotbar_presets", "hotbar_profile"):
             continue
         if key == "rod" and value in cfg["presets"]:
@@ -685,6 +693,11 @@ class PresetEditor(W.QDialog):
             button.setAutoDefault(False)
             area_actions.addWidget(button)
         form.addRow(area_actions)
+        self.model = preset.get("physics")
+        self.own = W.QCheckBox(tr("Usar física própria neste perfil"))
+        self.own.setChecked(preset.get("own_physics", False))
+        self.own.setToolTip(tip("own_physics"))
+        form.addRow(help_row(self.own, "own_physics"))
         self.test_button = W.QPushButton(tr("Testar imagem"))
         self.test_button.setAutoDefault(False)
         self.test_button.clicked.connect(self.test_image)
@@ -700,11 +713,18 @@ class PresetEditor(W.QDialog):
         buttons = W.QDialogButtonBox()
         buttons.addButton(tr("Cancelar"), W.QDialogButtonBox.ButtonRole.RejectRole).clicked.connect(self.reject)
         buttons.addButton(tr("Salvar"), W.QDialogButtonBox.ButtonRole.AcceptRole).clicked.connect(self.save)
+        self.measure = buttons.addButton(tr("Salvar e calibrar física…"), W.QDialogButtonBox.ButtonRole.ActionRole)
+        self.measure.setAutoDefault(False)
+        self.measure.clicked.connect(lambda: self.save(calibrate=True))
         form.addRow(buttons)
 
     def values(self):
         preset = {"rgb": self.start.rgb(), "tol": self.tol.value(),
                   "end": self.end.rgb() if self.gradient.isChecked() else None}
+        if self.model:
+            preset["physics"] = self.model
+        if self.own.isChecked():
+            preset["own_physics"] = True
         if self.area is not None:
             preset["reel_region"] = self.area
         if self.shapes.isChecked():
@@ -796,7 +816,7 @@ class PresetEditor(W.QDialog):
         self.showNormal()
         self.select_area(image)
 
-    def save(self):
+    def save(self, checked=False, *, calibrate=False):
         window = self.parent()
         presets = window.engine.CFG["presets"].copy()
         if self.key is not None:
@@ -807,12 +827,16 @@ class PresetEditor(W.QDialog):
                 raise ValueError(tr("Já existe um perfil com esse nome."))
             presets[key] = self.values()
             current = window.engine.CFG["rod"]
-            selected = key if self.key is None or self.key == current else current
+            if calibrate:
+                presets[key]["own_physics"] = True
+            selected = key if calibrate or self.key is None or self.key == current else current
             window.save_presets(presets, selected)
         except (OSError, ValueError) as exc:
             W.QMessageBox.warning(self, tr("Confira os ajustes"), str(exc))
             return
         self.accept()
+        if calibrate:
+            C.QTimer.singleShot(0, window.physics_dialog)
 
 
 class HotbarDialog(W.QDialog):
@@ -1051,6 +1075,61 @@ class HotbarDialog(W.QDialog):
         self.accept()
 
 
+def physics_summary(model):
+    if not model:
+        return tr("Sem medição")
+    return tr("Aceleração → {:.0f} / ← {:.0f} px/s² • atraso {:.0f} ms • R² {:.2f}").format(
+        model["right"], model["left"], 1000*model["delay"], model["score"])
+
+
+class PhysicsDialog(W.QDialog):
+    def __init__(self, parent):
+        super().__init__(parent)
+        cfg = parent.engine.CFG
+        self.setWindowTitle(tr("Calibrar física"))
+        self.setMinimumWidth(490)
+        form = W.QFormLayout(self)
+        form.setContentsMargins(18, 16, 18, 16)
+        form.setVerticalSpacing(12)
+        rod = cfg["rod"]
+        preset = cfg["presets"].get(rod, {})
+        self.target = W.QComboBox()
+        self.target.addItem(tr("Padrão para todas as varas"), "default")
+        if rod in cfg["presets"]:
+            self.target.addItem(tr("Somente este perfil"), rod)
+            if preset.get("own_physics"):
+                self.target.setCurrentIndex(1)
+        self.target.addItem(tr("Só comparar • não aplicar"), "compare")
+        form.addRow(tr("Destino"), self.target)
+        self.label = W.QLineEdit(parent.rod.currentText())
+        self.label.setMaxLength(60)
+        form.addRow(tr("Vara equipada"), self.label)
+
+        def note(text):
+            line = W.QLabel(text)
+            line.setTextFormat(C.Qt.TextFormat.PlainText)
+            line.setWordWrap(True)
+            form.addRow(line)
+        note(tr("Padrão") + " • " + physics_summary(cfg["physics"]))
+        if preset:
+            note(tr("Perfil") + " • " + physics_summary(preset.get("physics")))
+        key = cfg["key_toggle"].removeprefix("KEY_")
+        note(tr("Equipe a vara, volte ao jogo e deixe o cursor sobre a água. O macro lança, "
+                "faz o shake e mede até 3 pescas. Não clique durante o teste. Pode perder peixes."))
+        note(tr("Mantenha o jogo em foco. Para parar, pressione {} ou volte à janela do Fisch.").format(key)
+             if parent.devices else tr("Mantenha o jogo em foco. Volte à janela do Fisch para parar."))
+        note(tr("O teste usa Precisão máxima e salva recortes da barra. Uma medição válida substitui a física do destino escolhido."))
+        buttons = W.QDialogButtonBox()
+        buttons.addButton(tr("Cancelar"), W.QDialogButtonBox.ButtonRole.RejectRole).clicked.connect(self.reject)
+        self.arm = buttons.addButton(tr("Aguardar {}").format(parent.physics_key), W.QDialogButtonBox.ButtonRole.ActionRole)
+        self.arm.setEnabled(parent.physics_available)
+        self.arm.clicked.connect(lambda: self.done(2))
+        self.start = buttons.addButton(tr("Iniciar em 5 s"), W.QDialogButtonBox.ButtonRole.AcceptRole)
+        self.start.setObjectName("primary")
+        self.start.clicked.connect(self.accept)
+        form.addRow(buttons)
+
+
 class Window(W.QMainWindow):
     def __init__(self, engine):
         super().__init__()
@@ -1062,13 +1141,15 @@ class Window(W.QMainWindow):
         self.navigate = threading.Event()
         self.busy = self.closing = False
         self.catch_pending = None
+        self.calibration = None
+        self.armed = False
         self.cycles = 0
         self.active_seconds = 0.
         self.active_since = None
         self.displayed_second = -1
         self.session_cycles = 0
         self.devices = []
-        self.resize(615, 490)
+        self.resize(615, 535)
         body = W.QWidget()
         self.setCentralWidget(body)
         root = W.QVBoxLayout(body)
@@ -1150,6 +1231,18 @@ class Window(W.QMainWindow):
         rod_row.addWidget(self.items_button)
         rod_row.addWidget(HelpIcon("items"))
         root.addLayout(rod_row)
+        physics_row = W.QHBoxLayout()
+        self.physics_button = W.QPushButton()
+        self.physics_button.clicked.connect(self.arm_physics)
+        self.physics_options = W.QPushButton()
+        self.physics_options.clicked.connect(self.physics_dialog)
+        self.physics_info = W.QLabel()
+        self.physics_info.setObjectName("muted")
+        physics_row.addWidget(self.physics_button)
+        physics_row.addWidget(self.physics_options)
+        physics_row.addWidget(HelpIcon("physics"))
+        physics_row.addWidget(self.physics_info, 1)
+        root.addLayout(physics_row)
         self.log = W.QPlainTextEdit()
         self.log.setReadOnly(True)
         self.log.setMaximumBlockCount(300)
@@ -1170,6 +1263,7 @@ class Window(W.QMainWindow):
             actions.addWidget(button)
         actions.addWidget(HelpIcon("calibrate"))
         root.addLayout(actions)
+        self.physics_available = False
         self.refresh_text()
         self.write(tr("Equipe a vara e deixe o cursor sobre a água. Use o atalho no jogo."))
         if hasattr(engine, "settings_error"):
@@ -1220,11 +1314,80 @@ class Window(W.QMainWindow):
         self.reset.setText(tr("Zerar"))
         self.start.setText(tr("Iniciar"))
         self.options.setText(tr("Ajustes"))
-        self.calibrate.setText(tr("Calibrar barra"))
+        self.calibrate.setText(tr("Calibrar lançamento"))
+        self.physics_options.setText(tr("Opções de física…"))
+        self.physics_caption()
+        self.physics_button.setToolTip(tip("physics"))
         keys = [self.engine.CFG[k] for k in ("key_toggle", "key_quit")]
         self.hint.setText(f"{keys[0][4:]}  {tr('Iniciar / pausar')}     •     {keys[1][4:]}  {tr('Sair')}")
 
+    def physics_status(self):
+        cfg = self.engine.CFG
+        preset = cfg["presets"].get(cfg["rod"], {})
+        if not cfg["use_physics"]:
+            status = tr("Física calibrada desativada")
+        elif preset.get("own_physics"):
+            status = tr("Física própria") if preset.get("physics") else tr("Perfil sem medição • usando padrão")
+        else:
+            status = tr("Física padrão") if cfg["physics"] else tr("Física original • sem medição")
+        self.physics_info.setText(status)
+        self.physics_info.setToolTip(physics_summary(fisica.selected(cfg)))
+
+    def physics_caption(self):
+        caption = tr("Calibrar física")
+        if self.physics_available:
+            caption += " · " + self.physics_key
+        self.physics_button.setText(caption)
+
+    def arm_physics(self):
+        if self.busy or self.closing or self.catch_pending:
+            return
+        if not self.physics_available:
+            self.physics_dialog()
+            return
+        cfg = self.engine.CFG
+        rod = cfg["rod"]
+        own = cfg["presets"].get(rod, {}).get("own_physics", False)
+        self.begin(True, (rod if own else "default", self.rod.currentText()), True)
+
+    def physics_dialog(self):
+        if self.busy or self.closing or self.catch_pending:
+            return
+        dialog = PhysicsDialog(self)
+        result = dialog.exec()
+        if result and not self.closing and not self.busy:
+            label = dialog.label.text().strip() or self.rod.currentText()
+            self.begin(True, (dialog.target.currentData(), label), result == 2)
+
+    def save_physics(self, target, model):
+        cfg = self.engine.CFG
+        ref = cfg["physics"]
+        self.write(physics_summary(model))
+        self.write(tr("Velocidade observada → {:.0f} / ← {:.0f} px/s • resistência {:.2f}/s").format(
+            model["peak_right"], model["peak_left"], model["drag"]))
+        if ref:
+            scale = ref["screen"]/model["screen"]
+            self.write(tr("Aceleração vs. padrão → {:+.1%} / ← {:+.1%}. Repita para confirmar.").format(
+                scale*model["right"]/ref["right"]-1, scale*model["left"]/ref["left"]-1))
+        if target == "compare":
+            self.write(tr("Só comparação. Física anterior mantida."))
+            return
+        if target == "default":
+            values = dict(cfg, physics=model)
+        else:
+            presets = cfg["presets"].copy()
+            presets[target] = dict(presets[target], physics=model, own_physics=True)
+            values = dict(cfg, presets=presets)
+        try:
+            save_settings(self.engine, values)
+        except (ValueError, OSError) as exc:
+            self.write(tr("Erro: {}").format(exc))
+            return
+        self.physics_status()
+        self.write(tr("Física padrão salva.") if target == "default" else tr("Física do perfil salva."))
+
     def update_preset_actions(self):
+        self.physics_status()
         custom = self.rod.currentData() in self.engine.CFG["presets"]
         self.edit_preset.setEnabled(custom)
         self.delete_preset.setEnabled(custom)
@@ -1328,16 +1491,21 @@ class Window(W.QMainWindow):
         cfg = self.engine.CFG
         keys = [cfg["key_toggle"], cfg["key_quit"]]
         self.codes = [evdev.ecodes.ecodes[k] for k in keys]
+        self.physics_key = next(k for k in ("F7", "F6", "F5") if "KEY_" + k not in keys)
+        self.physics_code = evdev.ecodes.ecodes["KEY_" + self.physics_key]
+        self.physics_available = False
         for path in evdev.list_devices():
             try:
                 device = evdev.InputDevice(path)
                 supported = device.capabilities().get(evdev.ecodes.EV_KEY, [])
                 if not device.name.startswith("fisch-") and all(k in supported for k in self.codes):
                     self.devices.append(device)
+                    self.physics_available |= self.physics_code in supported
                 else:
                     device.close()
             except OSError:
                 continue
+        self.physics_caption()
         if not self.devices:
             self.write(tr("Teclado indisponível para atalhos. Use os botões."))
 
@@ -1384,6 +1552,9 @@ class Window(W.QMainWindow):
         if not self.stop.is_set():
             self.stop.set()
             self.engine.report("paused", monotonic())
+            if self.armed:
+                self.armed = False
+                self.engine.report("done", monotonic())
 
     def toggle(self, from_button=False):
         if self.catch_pending is not None:
@@ -1396,7 +1567,11 @@ class Window(W.QMainWindow):
             return
         if self.closing or W.QApplication.activeModalWidget():
             return
-        from_button = from_button or self.isActiveWindow()
+        self.begin(from_button or self.isActiveWindow())
+
+    def begin(self, from_button, calibration=None, arm=False):
+        self.calibration = calibration
+        self.armed = arm
         self.limit.interpretText()
         self.session_cycles = 0
         self.infinite.setEnabled(False)
@@ -1408,9 +1583,18 @@ class Window(W.QMainWindow):
         self.rod.setEnabled(False)
         self.options.setEnabled(False)
         self.calibrate.setEnabled(False)
+        self.physics_button.setEnabled(False)
+        self.physics_options.setEnabled(False)
         self.start.setText(tr("Pausar"))
         self.state.setText(tr("Preparando"))
-        delay = self.engine.CFG["start_delay"] if from_button else 0
+        if arm:
+            self.state.setText(tr("Aguardar {}").format(self.physics_key))
+            self.write(tr("Calibração pronta. No jogo, pressione {}.").format(self.physics_key))
+            self.showMinimized()
+            return
+        delay = 5 if calibration else self.engine.CFG["start_delay"]
+        if not from_button:
+            delay = 0
         if from_button:
             self.write(tr("Volte ao jogo • início em {:g} s.").format(delay))
             self.showMinimized()
@@ -1419,6 +1603,9 @@ class Window(W.QMainWindow):
     def worker(self, delay):
         try:
             if not self.stop.wait(delay):
+                if self.calibration:
+                    self.engine.calibrate_physics(self.stop, self.navigate, *self.calibration)
+                    return
                 self.engine.report("started", monotonic())
                 self.engine.session(self.stop, self.navigate)
         except Exception as exc:
@@ -1437,7 +1624,14 @@ class Window(W.QMainWindow):
                         if event.code == self.codes[1]:
                             self.close()
                             return
-                        if event.code == self.codes[0]:
+                        # No Wayland, o KWin pode retirar o indicador de minimização
+                        # enquanto a HUD continua em segundo plano.
+                        if event.code == self.physics_code and self.armed and not self.isActiveWindow():
+                            self.armed = False
+                            self.state.setText(tr("Preparando"))
+                            self.write(tr("{} recebido. Iniciando calibração.").format(self.physics_key))
+                            threading.Thread(target=self.worker, args=(0,), daemon=True).start()
+                        elif event.code == self.codes[0]:
                             self.toggle()
             except BlockingIOError:
                 pass
@@ -1445,6 +1639,8 @@ class Window(W.QMainWindow):
                 self.devices.remove(device)
                 device.close()
                 if not self.devices:
+                    self.physics_available = False
+                    self.physics_caption()
                     self.request_stop()
                     self.write(tr("Teclado desconectado. Reabra o programa para reconectar."))
         self.process_messages()
@@ -1465,6 +1661,8 @@ class Window(W.QMainWindow):
                 self.write(value)
             elif kind == "phase":
                 self.state.setText(value)
+            elif kind == "physics" and not self.stop.is_set():
+                self.save_physics(*value)
             elif kind == "cycle":
                 self.cycles += 1
                 self.refresh_stats(force=True)
@@ -1488,6 +1686,9 @@ class Window(W.QMainWindow):
                 self.rod.setEnabled(True)
                 self.options.setEnabled(True)
                 self.calibrate.setEnabled(True)
+                self.physics_button.setEnabled(True)
+                self.physics_options.setEnabled(True)
+                self.calibration = None
                 self.write(tr("Pausado."))
                 if self.isMinimized():
                     self.showNormal()

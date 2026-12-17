@@ -1,8 +1,10 @@
 #!/usr/bin/python3
 """Fisch para KDE Wayland. Abra o HUD ou use run, watch, shot, test, probe, keytest e burst."""
 from pathlib import Path
+import fisica
 import hotbar
 import json
+from datetime import datetime, timezone
 import lancamento
 import skins
 from idioma import tr
@@ -26,6 +28,8 @@ CFG = dict(
     theme="blue",
     language="pt_BR",
     precision=False,
+    physics={},
+    use_physics=True,
     rod="normal",
     presets={},
     infinite=True,
@@ -74,7 +78,7 @@ CFG = dict(
                             # contrario no seu jogo, mude para False)
     lead=0.22,              # antecipacao (s) usando a velocidade da barra
     deadband_px=8,
-    deadband_frac=0.05,     # zona morta minima = 5% da largura da barra
+    deadband_frac=0.05,     # margem central de 5% da largura da barra
     vel_window=0.08,        # janela (s) pra estimar a velocidade da barra
     loop_sleep=0.004,       # pausa entre capturas no minigame (evita spin e ruido)
     gap_keep=0.3,           # se a barra some por menos que isso, mantem o clique
@@ -121,6 +125,19 @@ def _runs(idx, gap):
             start = i
         prev = i
     runs.append((start, prev))
+    return runs
+
+
+def bar_runs(cols, gap, fish):
+    """A seta e o marcador sobrepostos podem ocultar mais que a lacuna comum."""
+    runs = _runs(cols, gap)
+    if fish is not None:
+        for i in range(1, len(runs)):
+            a, b = runs[i-1]
+            c, d = runs[i]
+            if b < fish < c and c - b - 1 <= gap + 8 and min(b-a, d-c) >= 4:
+                runs[i-1:i+1] = [(a, d)]
+                break
     return runs
 
 
@@ -211,7 +228,7 @@ def detect_colored(img, color_mask, preset=None):
         cols = np.flatnonzero(matches.mean(axis=0) >= .45)
         # Una os lados quando o marcador cobre o meio da barra pequena.
         gap = max(CFG["bar_gap_px"], right - left + 5)
-        runs = _runs(cols, gap)
+        runs = bar_runs(cols, gap, fish)
         if not runs:
             continue
         l, end = max(runs, key=lambda run: run[1] - run[0])
@@ -249,11 +266,14 @@ def detect(img, *, tracking=False):
 def detect_normal(img, *, tracking=False):
     white = mask_bar(img)
     cols = np.flatnonzero(white.sum(axis=0) >= CFG["bar_min_col_px"])
-    runs = _runs(cols, CFG["bar_gap_px"])
+    if not len(cols):
+        return None
+    fish = find_fish(img, tracking=tracking)
+    runs = bar_runs(cols, CFG["bar_gap_px"], fish)
     # Só relaxe a largura mínima durante um recolhimento já confirmado.
     minimum = CFG["bar_min_width"]
     if tracking:
-        minimum = min(minimum, max(18, round(img.shape[1] * .03)))
+        minimum = min(minimum, max(12, round(img.shape[1] * .015)))
     for l, r in sorted(runs, key=lambda t: t[1] - t[0], reverse=True):
         if r - l + 1 < minimum:
             return None
@@ -265,7 +285,6 @@ def detect_normal(img, *, tracking=False):
     else:
         return None
 
-    fish = find_fish(img, tracking=tracking)
     if fish is None:
         alt = find_fish(img[:, :, ::-1], tracking=tracking)          # e se R/B estiverem trocados?
         if alt is not None:
@@ -287,49 +306,135 @@ def crop_region(full, region):
 # =====================================================================
 # Controle da barra
 # =====================================================================
-class Controller:
+class _PulseControl:
+    """Dosagem do clique pelo tempo entre leituras, sem bloquear a captura."""
     def __init__(self):
-        self.hist = deque()
         self.hold = False
+        self.last = None
+        self.balance = 0.
+        self.pulsing = False
+        self.model = {}
+        self.screen = None
+        self.commands = deque()
+        self.tracker = fisica.BarTracker()
 
-    def velocity(self, now, c):
-        """Velocidade da barra (px/s) por inclinacao numa janela curta."""
-        self.hist.append((now, c))
-        while self.hist and now - self.hist[0][0] > CFG["vel_window"]:
-            self.hist.popleft()
-        t0, c0 = self.hist[0]
-        dt = now - t0
-        return (c - c0) / dt if dt >= 0.02 else 0.0
+    def correction(self, offset, speed, fish_v, horizon, now, window):
+        """Projete até a próxima resposta visível e freie pela velocidade relativa."""
+        self.bar_v, self.fish_v = speed, fish_v
+        self.relative = speed - fish_v
+        self.projection = horizon
+        if not self.model or not horizon:
+            return offset + (fish_v - speed) * horizon
+        delay = self.model["delay"]
+        scale = self.screen / self.model["screen"]
+        # A velocidade observada representa o meio da janela. Reproduza os
+        # comandos que ainda não tiveram efeito nessa leitura, sem duplicá-los.
+        if self.last is None or now - self.last > .085:
+            self.commands.clear()
+        start = now - delay - min(window, .085) / 2
+        while len(self.commands) > 1 and self.commands[1][0] <= start:
+            self.commands.popleft()
+        future = speed / scale
+        for i, (stamp, right) in enumerate(self.commands):
+            end = self.commands[i+1][0] if i+1 < len(self.commands) else now
+            _, future = fisica.advance(self.model, future, right, end - max(start, stamp))
+        future *= scale
+        self.relative = relative = future - fish_v
+        # O atraso já entra no deslocamento abaixo. Use só a parte da
+        # distância de frenagem posterior à resposta do comando.
+        lead = horizon
+        if relative:
+            brake = fisica.braking(self.model, relative, self.screen) / relative - delay
+            lead = max(.6 * horizon, min(1.5 * horizon, brake))
+        self.projection = delay + lead
+        return offset + (fish_v - .5 * (speed + future)) * delay - relative * lead
 
-    def step(self, bar_c, fish_x, bar_w, now):
-        v = self.velocity(now, bar_c)
-        err = fish_x - bar_c                       # >0: peixe a direita da barra
-        err_pred = err - v * CFG["lead"]           # considera a velocidade atual
-        db = max(CFG["deadband_px"], CFG["deadband_frac"] * bar_w)
-
-        if err_pred > db:
-            want_right = True
-        elif err_pred < -db:
-            want_right = False
+    def drive(self, offset, predicted, width, now, margin, horizon, fish_v=0.):
+        # PD: o erro projetado combina distância e velocidade relativa.
+        # Dose a frenagem mesmo com o peixe rápido quando ainda há espaço.
+        self.predicted = predicted
+        braking = self.relative * predicted < 0
+        chasing = abs(offset) >= min(18, width * .25) and offset * predicted > 0
+        gain = 110 if self.model else 180
+        band = margin + horizon * max(0., gain - 1.5 * abs(fish_v))
+        # Sem uma medição de atraso, preserve a resposta rápida nas viradas.
+        moderate = abs(self.relative) < 100 and abs(fish_v) < 160
+        if braking and not chasing and (self.model or moderate):
+            room = min((.20 if self.model else .12) * width, 75 * horizon)
+            band = max(band, margin + room * 100 / max(100., abs(self.relative)))
+        band = max(1., band)
+        self.pulsing = not chasing and abs(predicted) < band
+        self.reason = ("brake_pwm" if braking else "track_pwm") if self.pulsing else (
+            "brake" if braking else "chase")
+        demand = 1. if predicted > 0 else -1.
+        if not self.pulsing or self.last is None or now - self.last > .085:
+            self.balance = 0.
+            self.hold = (predicted > 0) == CFG["hold_moves_right"]
         else:
-            want_right = None                      # dentro da zona morta: mantem
-        if want_right is not None:
-            self.hold = want_right if CFG["hold_moves_right"] else (not want_right)
+            # A diferença acumulada controla a duração dos pulsos sem esperas.
+            direction = 1 if self.hold == CFG["hold_moves_right"] else -1
+            demand = predicted / band
+            if self.model:
+                left, right = self.model["left"], self.model["right"]
+                bias = max(-.25, min(.25, (left-right)/(left+right)))
+                demand += bias * (1 - abs(demand))
+            self.balance += (now - self.last) * (demand - direction)
+            threshold = .007 if self.model and abs(self.relative) > 25 else .010
+            if self.balance * direction <= -threshold:
+                self.hold = not self.hold
+        self.demand = demand
+        if self.model and horizon:
+            right = self.hold == CFG["hold_moves_right"]
+            if not self.commands or self.commands[-1][1] != right:
+                self.commands.append((now, right))
+        self.last = now
         return self.hold
 
+    def decision(self, stamp, fish):
+        target = fish + self.fish_v * self.projection
+        return dict(t=stamp, reason=self.reason, down=bool(self.hold),
+                    center=self.tracker.center, width=self.tracker.width, fish=fish,
+                    bar_v=self.bar_v, fish_v=self.fish_v, relative_v=self.relative,
+                    predicted_error=self.predicted, predicted_bar=target-self.predicted,
+                    predicted_fish=target, horizon=self.projection, demand=self.demand)
 
-class PrecisionController:
-    """Prevê o erro relativo usando as velocidades do peixe e da barra."""
+
+class Controller(_PulseControl):
     def __init__(self):
-        self.samples = deque()
-        self.hold = False
+        super().__init__()
+        self.hist = deque()
 
     def step(self, bar_c, fish_x, bar_w, now):
+        bar_c, bar_w = self.tracker.update(now, bar_c, bar_w, fish_x)
+        self.hist.append((now, bar_c, fish_x))
+        while now - self.hist[0][0] > CFG["vel_window"]:
+            self.hist.popleft()
+        t, b, fish = self.hist[0]
+        dt = now - t
+        v = fish_v = 0.
+        if dt >= .02:
+            v = (bar_c - b) / dt
+            fish_v = max(-350., min(350., (fish_x - fish) / dt))
+        err = fish_x - bar_c
+        predicted = self.correction(err, v, fish_v, CFG["lead"], now, dt)
+        db = max(CFG["deadband_px"], CFG["deadband_frac"] * bar_w)
+        return self.drive(err, predicted, bar_w, now, db, CFG["lead"], fish_v)
+
+
+class PrecisionController(_PulseControl):
+    """Prevê o erro relativo usando as velocidades do peixe e da barra."""
+    def __init__(self):
+        super().__init__()
+        self.samples = deque()
+
+    def step(self, bar_c, fish_x, bar_w, now):
+        bar_c, bar_w = self.tracker.update(now, bar_c, bar_w, fish_x)
         samples = self.samples
         while samples and now - samples[0][0] > .085:
             samples.popleft()
         samples.append((now, bar_c, fish_x))
         bar_v = fish_v = 0.0
+        window = now - samples[0][0]
         # Use intervalos em segundos para tolerar variações na taxa de captura.
         if now - samples[0][0] >= .012:
             t, b, f = samples[0]
@@ -337,7 +442,8 @@ class PrecisionController:
             fish_v = (fish_x - f) / (now - t)
             # Dê prioridade às últimas leituras quando o peixe freia ou vira.
             for t, b, f in reversed(samples):
-                if now - t >= .026:
+                if now - t >= .020:
+                    window = .7 * (now - t) + .3 * window
                     bar_v = .7 * (bar_c - b) / (now - t) + .3 * bar_v
                     recent = (fish_x - f) / (now - t)
                     if recent * fish_v <= 0 or abs(recent) < .5 * abs(fish_v):
@@ -348,14 +454,12 @@ class PrecisionController:
 
         # A barra só recebe segurar/soltar. Antecipe a frenagem e limite
         # a previsão do peixe para não perseguir saltos isolados da imagem.
-        horizon = min(.14, .085 + bar_w * .00032)
-        cap = max(20, min(90, bar_w * .65))
-        forecast = max(-cap, min(cap, fish_v * horizon))
-        error = fish_x - bar_c + forecast - bar_v * horizon
+        horizon = .19 if self.model else min(.14, .125 + bar_w * .00015)
+        cap = max(32, min(90, bar_w * .65))
+        target_v = max(-cap / horizon, min(cap / horizon, fish_v))
+        error = self.correction(fish_x - bar_c, bar_v, target_v, horizon, now, window)
         margin = max(1.5, min(5, bar_w * .025))
-        if abs(error) > margin:
-            self.hold = (error > 0) == CFG["hold_moves_right"]
-        return self.hold
+        return self.drive(fish_x - bar_c, error, bar_w, now, margin, horizon, fish_v)
 
 
 # =====================================================================
@@ -611,7 +715,7 @@ def preset_region(preset, general=False):
     return area
 
 
-def shake(inp, scr, stop, unconfirmed=False):
+def shake(inp, scr, stop, unconfirmed=False, *, observe=None):
     phase(tr("Verificando lançamento") if unconfirmed else "Shake")
     start = time.monotonic() + CFG["shake_start_delay"]
     next_press = start
@@ -622,7 +726,10 @@ def shake(inp, scr, stop, unconfirmed=False):
         deadline = min(deadline if deadline is not None else float("inf"), start + 2.5)
         log(tr("Lançamento incerto. Verificação de até {:g} s.").format(deadline - start))
     while not stop.is_set():
-        d = detect(scr.grab_region(capture_region()))
+        image = scr.grab_region(capture_region())
+        d = detect(image, tracking=observe is not None)
+        if observe:
+            observe("shake", image, d)
         if d and d["fish_x"] is not None:
             log(tr("Minigame detectado após {} Enter.").format(sent))
             return True
@@ -644,6 +751,33 @@ def shake(inp, scr, stop, unconfirmed=False):
     return False
 
 
+def reel_reader(ctl):
+    """Isole a memória visual entre pescas e respeite perfis estritos de cor."""
+    def locate(image):
+        return detect(image, tracking=True)
+
+    preset = CFG["presets"].get(CFG["rod"], {})
+    shapes = CFG["rod"] == "general" or preset.get("shapes", False)
+    tracker = skins.Tracker(ctl.model, ctl.screen, shapes)
+    return lambda image, stamp: tracker.read(image, stamp, locate)
+
+
+def save_reel(ctl, start, inputs, decisions, status):
+    """Grave apenas depois de soltar o mouse. Uma falha de disco não para a sessão."""
+    try:
+        directory = SETTINGS.parent / "auditoria"
+        directory.mkdir(exist_ok=True)
+        path = directory / datetime.now(timezone.utc).strftime("reel-%Y%m%dT%H%M%S.%fZ.json")
+        record = dict(version=1, status=status, rod=CFG["rod"], precision=CFG["precision"],
+                      screen=ctl.screen, model=ctl.model, hold_right=CFG["hold_moves_right"],
+                      duration=time.monotonic()-start, inputs=list(inputs), decisions=list(decisions))
+        fisica.write_record(path, record)
+        for old in sorted(directory.glob("reel-????????T??????.??????Z.json"))[:-20]:
+            old.unlink()
+    except (OSError, ValueError, TypeError) as exc:
+        log(f"Auditoria do reel: {exc}")
+
+
 def reel(inp, scr, stop):
     phase(tr("Recolhimento"))
     if CFG["rod"] == "merlin":
@@ -652,30 +786,55 @@ def reel(inp, scr, stop):
         log(tr("Geral • detecção por cores e contornos da barra e do peixe."))
     precise = CFG["precision"]
     ctl = PrecisionController() if precise else Controller()
+    ctl.model = fisica.selected(CFG)
+    ctl.screen = scr.w
+    read = reel_reader(ctl)
     if precise:
         log(tr("Precisão máxima • acompanhando a velocidade do peixe e da barra."))
     start = last_seen = last_motion = time.monotonic()
     position = None
+    status = "interrupted"
+    decisions = deque(maxlen=30000)
+    inputs = deque(maxlen=30000)
+
+    def send(down):
+        inp.hold(down)
+        if not inputs or inputs[-1][1] != down:
+            inputs.append([time.monotonic()-start, bool(down)])
+
     try:
         while not stop.is_set():
-            d = detect(scr.grab_region(capture_region()), tracking=precise)
+            image = scr.grab_region(capture_region())
+            d = read(image, time.monotonic())
             now = time.monotonic()
             if stop.is_set():
                 return False
             if now - start >= CFG["reel_timeout"]:
+                status = "timeout"
                 log(tr("Tempo de recolhimento esgotado."))
                 return False
             if d is None or d["fish_x"] is None:
                 # Um reflexo claro pode sobreviver à saída do minigame.
                 # Somente o par barra + marcador renova o tempo de atividade.
-                if d is not None and not precise and position is not None and now - last_seen < .4:
-                    inp.hold(ctl.step(d["bar_c"], position[0], d["bar_r"] - d["bar_l"], now))
+                fallback = None
+                if ctl.pulsing:
+                    # Sem o alvo, não transforme um pulso em clique longo.
+                    if now - last_seen >= min(.035, CFG["gap_keep"]):
+                        send(False)
+                        ctl.last = None
+                elif d is not None and not precise and position is not None and now - last_seen < .4:
+                    send(ctl.step(d["bar_c"], position[0], d["bar_r"] - d["bar_l"] + 1, now))
+                    fallback = ctl.decision(now-start, position[0])
+                    fallback["reused_fish"] = True
                 elif now - last_seen > (min(.085, CFG["gap_keep"]) if precise else CFG["gap_keep"]):
-                    inp.hold(False)
+                    send(False)
+                decisions.append(fallback or dict(t=now-start, reason="lost",
+                                                  down=inputs[-1][1] if inputs else False))
                 grace = CFG["reel_end_grace"]
                 if d is not None:
                     grace = max(grace, .65)
                 if now - last_seen >= grace:
+                    status = "ended"
                     return True
             else:
                 last_seen = now
@@ -683,14 +842,211 @@ def reel(inp, scr, stop):
                 if position is None or any(abs(a - b) >= 2 for a, b in zip(current, position)):
                     position, last_motion = current, now
                 elif now - last_motion >= 8:
+                    status = "frozen"
                     log(tr("Peixe e barra imóveis por 8 s."))
                     return False
-                width = d["bar_r"] - d["bar_l"] + int(precise)
-                inp.hold(ctl.step(d["bar_c"], d["fish_x"], width, now))
+                width = d["bar_r"] - d["bar_l"] + 1
+                send(ctl.step(d["bar_c"], d["fish_x"], width, now))
+                decision = ctl.decision(now-start, d["fish_x"])
+                decision.update(raw_center=d["bar_c"], raw_width=width, source=d.get("source", "detector"))
+                decisions.append(decision)
             stop.wait(CFG["loop_sleep"])
     finally:
-        inp.hold(False)
+        send(False)
+        save_reel(ctl, start, inputs, decisions, status)
     return False
+
+
+def measure_reel(inp, scr, stop, trial, observe=None):
+    """Alterna comandos de durações variadas. Retorna True se o reel terminou."""
+    phase(tr("Medindo a física da barra"))
+    log(tr("Precisão máxima • acompanhando a velocidade do peixe e da barra."))
+    ctl = PrecisionController()
+    ctl.model = fisica.selected(CFG)
+    ctl.screen = scr.w
+    read = reel_reader(ctl)
+    decisions = trial["decisions"] = []
+    trial["control_model"] = ctl.model
+    tracking = trial["tracking"] = dict(frames=0, inside=0, intervals=[])
+    following = False
+    motion_start = None
+    start = last_seen = time.monotonic()
+    frames, inputs = trial["frames"], trial["inputs"]
+    durations = (.06, .06, .12, .12, .20, .20, .09, .09, .16, .16, .25, .25)
+    step = 0
+    switch = 0.
+    right = False
+    stable = 0
+
+    def send(down):
+        if not inputs or inputs[-1][1] != down:
+            inp.hold(down)
+            inputs.append([time.monotonic() - start, down])
+
+    try:
+        while not stop.is_set():
+            before = time.monotonic()
+            image = scr.grab_region(capture_region())
+            stamp = (before + time.monotonic()) / 2 - start
+            d = read(image, stamp)
+            if observe:
+                observe("reel", image, d)
+            now = time.monotonic()
+            if (stop.is_set() or now - start >= min(9., CFG["reel_timeout"])
+                    or (motion_start is not None and stamp - motion_start >= 6.)):
+                return False
+            if d is None or d["fish_x"] is None:
+                send(False)
+                decisions.append(dict(t=stamp, reason="lost", down=False))
+                following = False
+                stable = 0
+                if now - last_seen >= max(.45, CFG["reel_end_grace"]):
+                    return True
+            else:
+                stable += 1
+                last_seen = now
+                width = d["bar_r"] - d["bar_l"] + 1
+                center = d["bar_c"]
+                frames.append([stamp, center, width, d["fish_x"]])
+                # Uma batida na borda altera a velocidade sem relação com o clique.
+                span = image.shape[1]
+                margin = min(d["bar_l"], span - 1 - d["bar_r"])
+                if margin < .045 * span or stable < 3 or d.get("source") == "partial":
+                    trial["excluded"].append(len(frames)-1)
+                # Intercale rastreamento real e pulsos de duração conhecida.
+                # Reinicie a estimativa após cada bloco de estímulos.
+                # A abertura pode manter a barra imóvel por vários segundos.
+                # Envie pulsos desde o início, mas conte apenas a parte ativa.
+                if motion_start is None and stable >= 3 and abs(center - frames[0][1]) >= 3:
+                    motion_start = trial["motion_start"] = stamp
+                elapsed = stamp - motion_start if motion_start is not None else 0.
+                follow = motion_start is not None and (elapsed % 2 < .65 or elapsed >= 5.4)
+                if follow and stable >= 3:
+                    if not following:
+                        ctl.last = None
+                        ctl.samples.clear()
+                        tracking["intervals"].append([stamp, stamp])
+                    tracking["intervals"][-1][1] = stamp
+                    tracking["frames"] += 1
+                    tracking["inside"] += int(d["bar_l"] <= d["fish_x"] <= d["bar_r"])
+                    send(ctl.step(center, d["fish_x"], width, now))
+                    decisions.append(ctl.decision(stamp, d["fish_x"]))
+                elif stable >= 3:
+                    inward = center < span / 2
+                    if margin < .09 * span and right != inward:
+                        right = inward
+                        switch = now + .1
+                    elif now >= switch and margin >= .09 * span:
+                        right = inward if step % 2 == 0 else not right
+                        switch = now + durations[step % len(durations)]
+                        step += 1
+                    send(right == CFG["hold_moves_right"])
+                    decisions.append(dict(t=stamp, reason="probe", down=inputs[-1][1]))
+                else:
+                    decisions.append(dict(t=stamp, reason="acquire", down=inputs[-1][1] if inputs else False))
+                decisions[-1]["source"] = d.get("source", "detector")
+                following = follow and stable >= 3
+            stop.wait(CFG["loop_sleep"])
+    finally:
+        send(False)
+    return False
+
+
+def calibrate_physics(stop, navigate, target, label):
+    """Sessão limitada, com diagnóstico mesmo se o reel não for detectado."""
+    record = dict(version=3, rod=CFG["rod"], label=label, target=target,
+                  stage="screen", status="started", precision=True,
+                  region=capture_region(), hold_right=CFG["hold_moves_right"],
+                  trials=[], attempts=[], reference=CFG["physics"], model=None)
+    path = fisica.archive(SETTINGS, record)
+    log(tr("Registro da calibração em {}").format(path))
+    shots = []
+    started = time.monotonic()
+    inp = None
+    try:
+        scr = Screen()
+        record["screen"] = [scr.w, scr.h]
+        record["stage"] = "input"
+        inp = Input()
+        for attempt in range(3):
+            if stop.is_set():
+                break
+            phase(tr("Calibrando física • tentativa {}/3").format(attempt+1))
+            info = dict(attempt=attempt+1)
+            record["attempts"].append(info)
+            last = {}
+
+            def observe(stage, image, d):
+                # Copiar só o recorte já lido. A compressão espera o fim dos cliques.
+                if image is None or stop.is_set():
+                    return
+                elapsed = time.monotonic() - started
+                interval = 2. if stage == "shake" else .4
+                if elapsed - last.get(stage, -10.) < interval or len(shots) >= 60:
+                    return
+                last[stage] = elapsed
+                meta = dict(attempt=attempt+1, stage=stage, time=elapsed, detection=d)
+                shots.append((meta, image.copy()))
+
+            record["stage"] = "check"
+            image = scr.grab_region(capture_region())
+            active = detect(image, tracking=True)
+            observe("check", image, active)
+            if stop.is_set():
+                break
+            ready = active is not None and active["fish_x"] is not None
+            if not ready:
+                record["stage"] = "cast"
+                if CFG["nav_key_once"] and not navigate.is_set():
+                    inp.tap(inp.e.KEY_BACKSLASH)
+                    navigate.set()
+                if stop.is_set():
+                    break
+                result = cast(inp, scr, stop)
+                if not result or stop.is_set():
+                    break
+                info["cast"] = ("confirmed" if result is True else
+                                "no_rise" if result is CAST_NO_RISE else "uncertain")
+                record["stage"] = "shake"
+                ready = shake(inp, scr, stop, result is not True, observe=observe)
+            info["reel"] = ready
+            if stop.is_set():
+                break
+            if ready:
+                record["stage"] = "reel"
+                trial = dict(frames=[], inputs=[], excluded=[], attempt=attempt+1)
+                record["trials"].append(trial)
+                ended = measure_reel(inp, scr, stop, trial, observe)
+                if stop.is_set():
+                    break
+                record["stage"] = "fit"
+                record["model"] = fisica.fit(record["trials"], scr.w, CFG["hold_moves_right"])
+                if record["model"] or not ended:
+                    break
+            if attempt == 2 or stop.wait(max(.75, CFG["after_catch_wait"])):
+                break
+        record["status"] = ("valid" if record["model"] else
+                            "insufficient" if record["trials"] else "no_reel")
+    except Exception as exc:
+        record.update(status="error", error=str(exc))
+        raise
+    finally:
+        try:
+            if inp is not None:
+                inp.close()
+        finally:
+            record["cancelled"] = stop.is_set()
+            if stop.is_set():
+                record["status"] = "cancelled"
+            fisica.finish_archive(path, record, shots)
+            log(tr("Medições salvas em {}").format(path))
+    if not stop.is_set():
+        if record["model"]:
+            report("physics", (target, record["model"]))
+        elif not record["trials"]:
+            log(tr("A barra de pesca não apareceu. Confira o jogo e os recortes salvos."))
+        else:
+            log(tr("Dados insuficientes ou inconsistentes. Física anterior mantida."))
 
 
 def use_items(inp, stop, schedule):

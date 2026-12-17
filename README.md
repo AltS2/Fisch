@@ -29,6 +29,14 @@ A configuração inicial usa inglês, AMOLED, modo Geral e precisão ativada. Os
 
 Confira as regras do jogo antes de usar automação. O uso pode resultar em penalidades na conta.
 
+## Precisão e calibração da vara
+
+Durante o recolhimento, o macro usa cliques curtos para centralizar o peixe e ajusta a frenagem conforme a velocidade relativa. O modo Geral e os perfis com contornos acompanham as bordas da barra e o marcador separadamente, mesmo quando a largura muda.
+
+A calibração da física é opcional. Clique em **Calibrar física · F7**, volte ao jogo com a vara equipada e pressione **F7**. O macro lança a vara se necessário e alterna o rastreamento com pulsos de medição. A barra pode se afastar do peixe e você pode perder a captura. Use **Opções de física…** para comparar varas sem substituir a calibração salva. Perfis personalizados podem usar a física padrão ou ter sua própria calibração.
+
+Os últimos 20 recolhimentos ficam em `auditoria/` com posições e comandos do mouse. As medições de física ficam em `calibracoes/` com recortes da tela. Mantenha o jogo em foco durante a calibração e preserve essas pastas ao atualizar se quiser manter o histórico.
+
 ## Skins, recuperação e métricas
 
 O modo Geral procura a barra e o marcador por cor e por contorno, inclusive em faixas com reflexo metálico. No editor de perfis, use **Testar imagem** para conferir a leitura, escolher cores na captura ou ajustar a tolerância do marcador. Perfis antigos mantêm a busca por cor até você ativar os contornos.
