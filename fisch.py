@@ -28,6 +28,7 @@ CFG = dict(
     theme="blue",
     language="pt_BR",
     precision=False,
+    predictive=True,
     # Física de referência. Atualizações não substituem uma medição do usuário.
     physics=dict(right=663.0803890848186, left=622.927131211095, drag=0.,
                  delay=.055, score=.8186721335378463, screen=1920,
@@ -144,12 +145,27 @@ def bar_runs(cols, gap, fish):
     return runs
 
 
+def marker_peak(frame, marker, counts, rgb):
+    """Desempate entre linhas verticais pela proximidade da cor configurada."""
+    peak = int(counts.argmax())
+    if counts[peak] < CFG["fish_min_col_px"]:
+        return peak
+    strong = np.flatnonzero(counts >= max(CFG["fish_min_col_px"], counts[peak] * .93))
+    if len(strong) < 2 or strong[-1]-strong[0] < 12 or len(strong) > 100:
+        return peak
+    # Compare apenas as colunas concorrentes, ignorando o fundo da faixa.
+    err = np.abs(frame[:, strong].astype(np.int16)-np.asarray(rgb, dtype=np.int16)).sum(2)
+    score = (err*marker[:, strong]).sum(0)/counts[strong] + (counts[peak]-counts[strong])*.5
+    return int(strong[score.argmin()])
+
+
 def find_fish(img, *, tracking=False):
     """x (px) da linha do peixe no recorte, ou None."""
-    fc = mask_rgb(img, CFG["fish_rgb"], CFG["fish_tol"]).sum(axis=0)
+    marker = mask_rgb(img, CFG["fish_rgb"], CFG["fish_tol"])
+    fc = marker.sum(axis=0)
     if fc.max() < CFG["fish_min_col_px"]:
         return None
-    m = int(fc.argmax())
+    m = marker_peak(img, marker, fc, CFG["fish_rgb"])
     if tracking:
         # O máximo pode ser o primeiro pixel da linha. Use os dois limites.
         lo = hi = m
@@ -245,7 +261,7 @@ def detect_colored(img, color_mask, preset=None, *, alert=False, recovery=None):
     for frame in (img, img[:, :, ::-1]):
         marker = mask_rgb(frame, rgb, tolerance)
         counts = marker.sum(axis=0)
-        peak = int(counts.argmax())
+        peak = marker_peak(frame, marker, counts, rgb)
         if counts[peak] < CFG["fish_min_col_px"]:
             continue
         vertical = _runs(np.flatnonzero(marker[:, peak]), 1)
@@ -875,7 +891,15 @@ def reel_reader(ctl):
         return detect_colored(image, None, preset, recovery=prediction)
 
     fallback = recover if shapes or CFG["rod"] in ("normal", "merlin") else None
-    return lambda image, stamp: tracker.read(image, stamp, locate, fallback)
+    # Se a cor conhecida identifica barra e linha, a memória de brilho
+    # não deve fixar uma decoração deixada para trás por uma virada rápida.
+    primary = None
+    if CFG["rod"] == "general":
+        primary = detect_merlin
+    elif shapes:
+        def primary(image):
+            return detect_colored(image, lambda a: mask_preset(a, preset), preset, alert=True)
+    return lambda image, stamp: tracker.read(image, stamp, locate, fallback, primary)
 
 
 def save_reel(ctl, start, inputs, decisions, status):
@@ -901,8 +925,13 @@ def reel(inp, scr, stop):
     elif CFG["rod"] == "general":
         log(tr("Geral • detecção por cores e contornos da barra e do peixe."))
     precise = CFG["precision"]
-    ctl = PrecisionController() if precise else Controller()
-    ctl.model = fisica.selected(CFG)
+    model = fisica.selected(CFG)
+    adaptive = precise and CFG["predictive"] and fisica.valid(model)
+    if adaptive:
+        ctl = fisica.Predictive(model, scr.w, CFG["hold_moves_right"], external_clock=True)
+    else:
+        ctl = PrecisionController() if precise else Controller()
+        ctl.model = model
     ctl.screen = scr.w
     read = reel_reader(ctl)
     if precise:
@@ -916,12 +945,18 @@ def reel(inp, scr, stop):
     def send(down):
         inp.hold(down)
         if not inputs or inputs[-1][1] != down:
-            inputs.append([time.monotonic()-start, bool(down)])
+            stamp = time.monotonic()
+            inputs.append([stamp-start, bool(down)])
+            if adaptive:
+                ctl.command(stamp, down)
 
     try:
         while not stop.is_set():
+            before = time.monotonic()
             image = scr.grab_region(capture_region())
-            d = read(image, time.monotonic())
+            stamp = (before + time.monotonic())*.5
+            captured = time.monotonic()
+            d = read(image, stamp if adaptive else captured)
             now = time.monotonic()
             if stop.is_set():
                 return False
@@ -929,11 +964,18 @@ def reel(inp, scr, stop):
                 status = "timeout"
                 log(tr("Tempo de recolhimento esgotado."))
                 return False
+            if adaptive and now-stamp > .060:
+                d = None
             if d is None or d["fish_x"] is None:
                 # Um reflexo claro pode sobreviver à saída do minigame.
                 # Somente o par barra + marcador renova o tempo de atividade.
                 fallback = None
-                if ctl.pulsing:
+                if (adaptive and ctl.previous is not None and not ctl.pulsing
+                        and now-ctl.previous < min(.045, CFG["gap_keep"])):
+                    send(ctl.choose(now, ctl.tracker.width))
+                    fallback = ctl.decision(now-start, ctl.fish.x)
+                    fallback["reason"] = "predicted_gap"
+                elif ctl.pulsing:
                     # Sem o alvo, não transforme um pulso em clique longo.
                     if now - last_seen >= min(.035, CFG["gap_keep"]):
                         send(False)
@@ -962,9 +1004,16 @@ def reel(inp, scr, stop):
                     log(tr("Peixe e barra imóveis por 8 s."))
                     return False
                 width = d["bar_r"] - d["bar_l"] + 1
-                send(ctl.step(d["bar_c"], d["fish_x"], width, now))
+                if adaptive:
+                    command = ctl.step(d["bar_c"], d["fish_x"], width, now,
+                                       now-stamp, d.get("source") == "partial")
+                else:
+                    command = ctl.step(d["bar_c"], d["fish_x"], width, now)
+                send(command)
                 decision = ctl.decision(now-start, d["fish_x"])
                 decision.update(raw_center=d["bar_c"], raw_width=width, source=d.get("source", "detector"))
+                decision.update(frame_age=now-stamp, detection=now-captured,
+                                processing=time.monotonic()-now)
                 decisions.append(decision)
             stop.wait(CFG["loop_sleep"])
     finally:

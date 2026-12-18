@@ -4,6 +4,7 @@
   "amoled": true,
   "language": "en_US",
   "precision": true,
+  "predictive": true,
   "rod": "general",
   "presets": {},
   "infinite": true,

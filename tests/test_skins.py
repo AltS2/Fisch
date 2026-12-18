@@ -207,6 +207,32 @@ class Tracking(unittest.TestCase):
         img[12:76, 338:346] = fisch.CFG["fish_rgb"]
         self.assertIsNone(read(img, .2))
 
+    def test_contorno_do_peixe_nao_arrasta_a_ponta(self):
+        for side in (-1, 1):
+            track = fisch.skins.Tracker()
+            img = scene()
+            initial = dict(bar_l=300, bar_r=380, bar_c=340, fish_x=340)
+            track.read(img, 0, lambda _: initial)
+            marker = 340 + side*46
+            false_edge = dict(bar_l=min(300, marker-6), bar_r=max(380, marker+6),
+                              bar_c=340+side*6, fish_x=marker, source="edges")
+            with patch.object(track, "_match", return_value=marker), \
+                    patch.object(track, "_locate", return_value=false_edge):
+                result = track.read(img, .012, lambda _: None)
+            self.assertEqual(result["bar_c"], 340)
+            self.assertEqual(result["source"], "partial")
+            self.assertIsNone(track.read(np.zeros_like(img), .024, lambda _: None))
+
+    def test_expansao_com_ponta_encoberta_exige_marcador(self):
+        track = fisch.skins.Tracker()
+        track.read(scene(), 0, lambda _: dict(bar_l=320, bar_r=360, bar_c=340, fish_x=340))
+        track.outlines = []
+        with patch.object(track, "_match", side_effect=[280, None]*3):
+            self.assertIsNone(track._locate(scene(), .01, 340, 10, 340))
+            d = track._locate(scene(), .02, 340, 10, 403)
+            self.assertEqual((d["bar_l"], d["bar_r"]), (280, 400))
+            self.assertIsNone(track._locate(scene(), .10, 340, 10, 403))
+
     def test_memoria_muda_cor_largura_e_posicao(self):
         track = fisch.skins.Tracker()
         first = scene(250, 300, 400)

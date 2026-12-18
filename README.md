@@ -2,6 +2,8 @@
 
 Macro de pesca para Fisch no Roblox, com interface em português e inglês. Disponível para Linux com KDE Plasma e Wayland e para Windows 11 x64.
 
+Em **Ajustes → Controle**, mantenha **Precisão máxima**, **Usar física calibrada** e **Controle preditivo (MPC)** ligados para usar a previsão de movimento em todas as varas. O Windows usa GDI clássico por padrão e oferece GDI paralelo e DXGI experimental.
+
 ## Downloads e atualizações
 
 - **Windows 11 x64** — baixe o [pacote portátil](https://github.com/AltS2/Fisch/releases/latest/download/Fisch-Windows-11-x64.zip), extraia tudo em uma pasta gravável e abra `Fisch.exe`. O [executável avulso](https://github.com/AltS2/Fisch/releases/latest/download/Fisch.exe) e o [código-fonte do Windows](https://github.com/AltS2/Fisch/releases/latest/download/Fisch-Windows-fonte.zip) também estão disponíveis. O executável não tem assinatura digital.

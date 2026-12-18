@@ -253,6 +253,7 @@ class Tracker:
     """Memória de três recortes verticais, limitada ao reel atual."""
     def __init__(self, model=None, screen=1920, shapes=True):
         self.shapes = shapes
+        self.color_lock = False
         self.alert_until = -1.
         self.last = None
         self.speed = 0.
@@ -306,23 +307,24 @@ class Tracker:
         # e o marcador próximo à posição prevista da borda ausente.
         # Se o ícone cobre quase a barra inteira, a passagem pode demorar
         # mais. Ainda exija uma ponta e o marcador em cada captura.
-        if now - self.confirmed <= (.45 if self.half < 20 else .30):
+        if now - self.confirmed <= (.85 if self.half < 20 else .46):
             for edge, side in ((left, 1), (right, -1)):
                 if edge is None:
                     continue
                 center = edge + side*self.half
-                if abs(center-expected) <= tolerance and abs(fish-center-side*self.half) <= 24:
+                if (abs(center-expected) <= tolerance and abs(fish-center-side*self.half) <= 24
+                        and (now-self.confirmed <= .30 or self.half < 20 or abs(fish-center) <= self.half+4)):
                     return dict(bar_l=int(center-self.half), bar_r=int(center+self.half),
                                 bar_c=center, fish_x=fish, source="partial")
                 # Quando a largura muda de uma vez, a borda visível limita
                 # a largura nova apenas se o outro lado coincide com o peixe.
                 half = (expected-edge)*side
-                if now-self.confirmed <= .060 and 8 <= half < self.half-6 and abs(fish-expected-side*half) < 25:
+                if now-self.confirmed <= .060 and 8 <= half and abs(half-self.half) > 6 and abs(fish-expected-side*half) < 25:
                     return dict(bar_l=round(expected-half), bar_r=round(expected+half),
                                 bar_c=expected, fish_x=fish, source="partial")
         return None
 
-    def read(self, image, now, detect, recover=None):
+    def read(self, image, now, detect, recover=None, primary=None):
         if image is None:
             return None
         dt = now-self.last if self.last is not None else 0.
@@ -332,15 +334,28 @@ class Tracker:
             expected = self.center + self.speed*dt
             accel = max(self.model["left"], self.model["right"])*self.scale if self.model else 5000
             tolerance = 6 + 350*dt + .5*accel*dt*dt
+        direct = False
         if self.shapes:
             frame = self._features(image)
             if active:
                 reach = 22 + 2400*dt
+                if primary and self.color_lock:
+                    d = primary(image)
+                    direct = bool(d and abs(d["bar_c"]-expected)<=tolerance)
+                    if not direct:
+                        d = None
+            if active and not direct:
                 marker = self._match(frame, self.marker, self.fish-reach, self.fish+reach, self.fish)
                 if marker is not None:
                     d = self._locate(frame, now, expected, tolerance, marker)
         if d is None:
             d = detect(image)
+            if primary and d and d["fish_x"] is not None:
+                colored = primary(image)
+                direct = bool(colored and abs(colored["bar_c"]-d["bar_c"]) <= 4
+                              and abs(colored["fish_x"]-d["fish_x"]) <= 4)
+                if direct:
+                    d = colored
         if active and recover and not (d and d.get("alert")):
             # A memória pode confundir a borda com o marcador ao cruzá-lo.
             if (d is None or d["fish_x"] is None or d.get("source") == "partial"
@@ -351,13 +366,26 @@ class Tracker:
             return d
         if active and abs(d["bar_c"]-expected) > tolerance:
             return None
+        # O contorno do peixe pode imitar uma ponta. Preserve a largura
+        # somente se a ponta oposta confirmar o centro previsto.
+        if active and self.shapes and not direct and d.get("source") != "partial":
+            side = 1 if d["fish_x"] > expected else -1
+            near, far = (d["bar_r"], d["bar_l"]) if side > 0 else (d["bar_l"], d["bar_r"])
+            center = far + side*self.half
+            change = abs(abs(near-far)-2*self.half)
+            if (0 < change <= 16 and abs(near-d["fish_x"]) <= 17
+                    and ((abs(near-far) > 2*self.half and abs(near-d["fish_x"]) <= 7)
+                         or ("source" not in d and change >= 8))
+                    and abs(center-expected) <= 4 and now-self.confirmed <= .46):
+                d = dict(d, bar_c=center, bar_l=int(center-self.half),
+                         bar_r=int(center+self.half), source="partial")
         if "source" not in d:
             # Redetectar a barra não deve trocar um marcador ainda visível
             # por uma decoração distante. Sem correspondência, aceite a virada.
-            if active and self.shapes and marker is None and abs(d["fish_x"]-self.fish) > reach:
+            if not direct and active and self.shapes and marker is None and abs(d["fish_x"]-self.fish) > reach:
                 # O preenchimento ao redor da linha também pode ter mudado.
                 marker = self._match(frame, self.marker[2:-2], self.fish-reach, self.fish+reach, self.fish)
-            if marker is not None and abs(d["fish_x"]-marker) > reach:
+            if not direct and marker is not None and abs(d["fish_x"]-marker) > reach:
                 d = dict(d, fish_x=marker)
             # Não reaprenda uma borda enquanto o marcador a encobre.
             l, r, f = d["bar_l"], d["bar_r"], round(d["fish_x"])
@@ -369,6 +397,7 @@ class Tracker:
                 self.outlines = [(k, frame[l-k-1:l-k+2].copy(), frame[r+k-1:r+k+2].copy())
                                  for k in (9, 6) if l > k and r+k+1 < len(frame)]
                 self.marker = frame[f-7:f+8].copy()
+            self.color_lock = direct
             d = dict(d, source="detector")
         if not active:
             self.alert_until = -1.

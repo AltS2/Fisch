@@ -1,6 +1,9 @@
 """Ajuda contextual por controle. Cada par contém português e inglês."""
 
 TIPS = {
+    "predictive": (
+        "Com Precisão máxima e física válida, compara 18 sequências, filtra posições e adapta o atraso e as forças só nesta pesca. Desmarque para voltar ao controle anterior.",
+        "With maximum precision and valid physics, compare 18 sequences, filter positions and adapt delay and forces for this reel only. Uncheck to restore previous control."),
     "physics": (
         "Clique e pressione a tecla indicada no jogo. Usa Precisão máxima, salva recortes da barra e atualiza a física padrão ou a do perfil com física própria. Para só comparar, abra Opções de física.",
         "Click and press the indicated key in game. Uses maximum precision, saves bar crops and updates the default or the preset’s own physics. Open Physics options to compare only."),

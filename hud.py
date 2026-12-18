@@ -55,6 +55,7 @@ GROUPS = {
     },
     "Controle": {
         "precision": "Precisão máxima",
+        "predictive": "Controle preditivo (MPC)",
         "use_physics": "Usar física calibrada",
         "hold_moves_right": "Segurar move a barra para a direita",
         "lead": "Antecipação do movimento (s)",
@@ -460,6 +461,12 @@ class Settings(W.QDialog):
                         field = self.fields[key]
                         field.setEnabled(not active)
                         field.parentWidget().layout().labelForField(field).caption.setEnabled(not active)
+                def enable_mpc():
+                    self.fields["predictive"].setEnabled(
+                        self.fields["precision"].isChecked() and self.fields["use_physics"].isChecked())
+                self.fields["precision"].toggled.connect(enable_mpc)
+                self.fields["use_physics"].toggled.connect(enable_mpc)
+                enable_mpc()
                 self.fields["precision"].toggled.connect(set_precision)
                 note = W.QLabel(tr("Precisão máxima estima as duas velocidades e ajusta a margem "
                                 "à largura da barra. Os campos desativados valem só no modo padrão."))

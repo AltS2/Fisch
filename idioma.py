@@ -193,6 +193,7 @@ ENGLISH = {
     'Pixels do peixe por coluna': 'Fish pixels per column',
     'Origem do monitor · x, y (px)': 'Monitor origin (x, y)',
     'Controle': 'Tracking',
+    "Controle preditivo (MPC)": "Predictive control (MPC)",
     'Precisão máxima': 'Maximum precision',
     'Segurar move a barra para a direita': 'Holding moves the bar to the right',
     'Antecipação do movimento (s)': 'Movement lead (s)',

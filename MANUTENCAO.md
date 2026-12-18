@@ -43,6 +43,26 @@ O limite de ciclos recomeça a cada sessão. A HUD acumula os ciclos e o tempo a
 
 ## Controle durante o reel
 
+### Controle preditivo local
+
+O controle preditivo atende Geral, Merlin, Normal e presets personalizados. Em viradas rápidas sucessivas, ele suspende por instantes a extrapolação da velocidade do peixe. Quando o marcador encobre uma ponta, o rastreamento por forma confere a ponta oposta e o centro previsto. Ele aceita tanto expansão quanto encolhimento e exige que o marcador continue visível. A leitura por cor distingue marcadores de brilho parecido pela proximidade à cor configurada.
+
+Em **Ajustes → Controle**, ative **Precisão máxima**, **Usar física calibrada** e **Controle preditivo (MPC)**. Sem uma física válida, o motor usa o controlador anterior. Desmarcar apenas o MPC também restaura o controlador anterior. Vale para todos os perfis de vara. A calibração continua usando a rotina de referência para evitar que a adaptação afete a própria medição.
+
+Durante a pesca, `fisica.Predictive` usa filtros de Kalman independentes, considera o tempo da imagem e integra os comandos enviados que ainda não apareceram na tela. Para um peixe em movimento, compara 18 sequências de pressão, soltura e força média por pulsos. Executa a primeira decisão e repete o cálculo na próxima imagem. Penaliza sair da barra, ajusta o horizonte à largura e à velocidade e reage à inversão de direção. Com o alvo quase parado, usa frenagem e pulsos curtos para evitar oscilações por arredondamento.
+
+O ajuste de atraso compara até nove hipóteses próximas da calibração. Forças e resistência só mudam em memória. O limite observado depende de movimento sustentado, sem assumir que um pico isolado seja a velocidade máxima da vara. Mudanças de largura ou bordas inferidas interrompem a janela de aprendizagem. Sem imagem, a projeção dura até 45 ms fora dos pulsos. Leituras antigas não prolongam o reel. A auditoria registra os motivos `mpc`, `turn`, `settle` e `predicted_gap`, os tempos em segundos e a física estimada para aquela pesca.
+
+### Simulador offline
+
+Execute `python3 -B simulador.py` na pasta do código com as dependências do macro. Use `--zigzag` para comparar inversões a cada 80–450 ms, a 60 e 120 FPS, com três larguras de barra. O modo `--rapido` compara apenas o controle anterior e o perfil ativo do MPC. O modo completo ordena sete pares de horizonte e antecipação e o controlador anterior por uma pontuação de erro, saída da barra, ultrapassagem, oscilação e falhas de recuperação. Quanto menor a pontuação, melhor. O simulador lê os ensaios em `calibracoes/`, acrescenta viradas e paradas sintéticas a 60 e 120 Hz e varia largura, latência e perda de quadros. Usa a física global como referência. Nenhum comando é enviado ao jogo e os ajustes não são alterados.
+
+O modo `--auditoria` compara os dois controles separadamente com as posições de peixe, larguras e horários de até 20 pescas concluídas da auditoria. Parte do centro inicial medido, simula a barra com a física global e usa apenas leituras válidas. O histórico não entra na escolha dos parâmetros. Não reproduz imagens, colisões nas extremidades ou interação com o jogo.
+
+O JSON contém médias por cenário. `reaction_ms` mede o intervalo entre a inversão simulada e o primeiro comando observado no novo sentido, incluindo a idade simulada da imagem. A resposta visível no jogo inclui outros atrasos. `unrecovered` conta cenários que terminam sem uma leitura dentro da barra após uma lacuna. O simulador numérico recebe coordenadas e deve ser complementado com testes de imagem.
+
+### Controladores anteriores
+
 Normal, Merlin, Geral e Personalizado usam o mesmo controle de clique depois da detecção. Perto do centro, `_PulseControl.drive` alterna pressionar e soltar. Com o peixe e a barra parados, cada fase dura em torno de 20 ms, conforme o intervalo entre capturas. O controle usa o tempo decorrido para dosar os pulsos. A cada leitura, pode interromper a cadência para perseguir o peixe ou frear a barra. Quando a barra encolhe, a correção contínua entra mais perto do centro.
 
 Se o marcador e a seta encobrirem parte da barra, a detecção tenta unir os dois lados. Por até 85 ms, o controle pode estimar uma borda oculta pela posição da outra. Se os dois lados encolhem juntos, aceita a nova largura imediatamente.
