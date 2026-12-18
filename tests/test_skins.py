@@ -157,6 +157,24 @@ class Tracking(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.object(fisch, "CFG", dict(deepcopy(fisch.DEFAULTS), rod="general")))
 
+    def test_cor_e_largura_mudam_juntas(self):
+        fisch.CFG["presets"] = {"custom:X": dict(rgb=[240]*3, tol=5, end=None, shapes=True)}
+        for rod in ("general", "normal", "merlin", "custom:X"):
+            fisch.CFG["rod"] = rod
+            read = fisch.reel_reader(fisch.PrecisionController())
+            for i, (width, color) in enumerate([(90, (240,)*3), (236, (255, 10, 12)),
+                                                 (36, (91, 104, 35)), (170, (149, 111, 25)),
+                                                 (66, (255, 10, 12)), (236, (240,)*3)]):
+                img = np.full((96, 806, 3), 31, np.uint8)
+                img[24:64, 360-width//2:360+width//2] = color
+                fish = 327 if i == 4 else 420
+                img[12:76, fish-4:fish+4] = fisch.CFG["fish_rgb"]
+                with self.subTest(rod=rod, frame=i):
+                    d = read(img, i/60)
+                    self.assertIsNotNone(d)
+                    self.assertEqual((d["bar_c"], d["bar_r"]-d["bar_l"]+1), (359.5, width))
+                    self.assertEqual(d["fish_x"], fish-.5)
+
     def test_troca_de_cor_sem_trilho_e_com_peixe_cruzando(self):
         fisch.CFG["presets"] = {"custom:X": dict(rgb=[240]*3, tol=5, end=None, shapes=True)}
         for rod in ("general", "normal", "merlin", "custom:X"):

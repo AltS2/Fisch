@@ -59,8 +59,8 @@ CFG = dict(
     shake_start_delay=0.5,  # espera depois de lancar antes do 1o Enter
     shake_presses=30,       # <<< QUANTAS VEZES APERTA ENTER (modo count)
     shake_interval=0.1,    # segundos entre os Enters
-    nav_key_once=False,     # aperta "\\" (navegacao de UI) UMA vez ao iniciar. So use se os
-                            # Enters forem enviados (veja os logs) mas nao clicarem o shake
+    key_navigation="KEY_BACKSLASH",
+    nav_key_once=False,     # nome legado, alterna a navegação em cada Shake
     shake_timeout=30,       # limite do modo until_reel
     reel_wait_timeout=10.0, # apos os Enters, quanto espera o minigame aparecer
 
@@ -416,7 +416,7 @@ class _PulseControl:
         lead = horizon
         if relative:
             brake = fisica.braking(self.model, relative, self.screen) / relative - delay
-            lead = max(.6 * horizon, min(1.5 * horizon, brake))
+            lead = max(.9 * horizon, min(1.5 * horizon, brake))
         self.projection = delay + lead
         return offset + (fish_v - .5 * (speed + future)) * delay - relative * lead
 
@@ -426,7 +426,7 @@ class _PulseControl:
         self.predicted = predicted
         braking = self.relative * predicted < 0
         chasing = abs(offset) >= min(18, width * .25) and offset * predicted > 0
-        gain = 110 if self.model else 180
+        gain = 75 if self.model else 180
         band = margin + horizon * max(0., gain - 1.5 * abs(fish_v))
         # Sem uma medição de atraso, preserve a resposta rápida nas viradas.
         moderate = abs(self.relative) < 100 and abs(fish_v) < 160
@@ -823,30 +823,43 @@ def shake(inp, scr, stop, unconfirmed=False, *, observe=None, quick=False):
         cutoff = start + (.30 if quick else 2.5)
         deadline = min(deadline, cutoff) if until_reel else cutoff
         log(tr("Lançamento incerto. Verificação de até {:g} s.").format(deadline - start))
-    while not stop.is_set():
-        image = scr.grab_region(capture_region())
-        d = detect(image, tracking=observe is not None)
-        if observe:
-            observe("shake", image, d)
-        if confirm_reel(scr, stop, d, tracking=observe is not None, observe=observe):
-            log(tr("Minigame detectado após {} Enter.").format(sent))
-            return True
-        now = time.monotonic()
-        if deadline is not None and now >= deadline:
-            log(tr("Tempo esgotado após {} Enter.").format(sent))
-            return False
-        if now >= next_press and (until_reel or sent < CFG["shake_presses"]):
-            if stop.is_set():
+    from evdev import ecodes
+    navigation = ecodes.ecodes[CFG["key_navigation"]] if CFG["nav_key_once"] else None
+    opened = False
+    try:
+        while not stop.is_set():
+            image = scr.grab_region(capture_region())
+            d = detect(image, tracking=observe is not None)
+            if observe:
+                observe("shake", image, d)
+            if confirm_reel(scr, stop, d, tracking=observe is not None, observe=observe):
+                log(tr("Minigame detectado após {} Enter.").format(sent))
+                return True
+            now = time.monotonic()
+            if deadline is not None and now >= deadline:
+                log(tr("Tempo esgotado após {} Enter.").format(sent))
                 return False
-            inp.tap(inp.e.KEY_ENTER)
-            sent += 1
-            next_press = time.monotonic() + CFG["shake_interval"]
-            if not until_reel and sent >= CFG["shake_presses"]:
-                after_presses = time.monotonic() + CFG["reel_wait_timeout"]
-                deadline = min(deadline, after_presses) if unconfirmed else after_presses
-                log(tr("{} Enter enviados. Aguardando a barra.").format(sent))
-        stop.wait(.015)
-    return False
+            if now >= next_press and (until_reel or sent < CFG["shake_presses"]):
+                if stop.is_set():
+                    return False
+                if navigation is not None and not opened:
+                    inp.tap(navigation, .035)
+                    opened = True
+                    # Verifique a tela de novo antes do primeiro Enter.
+                    stop.wait(.025)
+                    continue
+                inp.tap(inp.e.KEY_ENTER)
+                sent += 1
+                next_press = time.monotonic() + CFG["shake_interval"]
+                if not until_reel and sent >= CFG["shake_presses"]:
+                    after_presses = time.monotonic() + CFG["reel_wait_timeout"]
+                    deadline = min(deadline, after_presses) if unconfirmed else after_presses
+                    log(tr("{} Enter enviados. Aguardando a barra.").format(sent))
+            stop.wait(.015)
+        return False
+    finally:
+        if opened:
+            inp.tap(navigation, .035)
 
 
 def reel_reader(ctl):
@@ -1100,9 +1113,6 @@ def calibrate_physics(stop, navigate, target, label):
             ready = active is not None and active["fish_x"] is not None
             if not ready:
                 record["stage"] = "cast"
-                if CFG["nav_key_once"] and not navigate.is_set():
-                    inp.tap(inp.e.KEY_BACKSLASH)
-                    navigate.set()
                 if stop.is_set():
                     break
                 result = cast(inp, scr, stop)
@@ -1191,7 +1201,6 @@ def use_items(inp, stop, schedule):
 
 
 def session(stop, navigate):
-    from evdev import ecodes
     schedule = hotbar.Schedule(hotbar.selected(CFG), time.monotonic())
     scr = Screen()
     log(f"KWin • {scr.w} × {scr.h}")
@@ -1206,10 +1215,6 @@ def session(stop, navigate):
             use_items(inp, stop, schedule)
             if stop.is_set():
                 return
-        if CFG["nav_key_once"] and not navigate.is_set():
-            inp.tap(ecodes.KEY_BACKSLASH)
-            navigate.set()
-            log(tr("Tecla de navegação enviada."))
         while not stop.is_set():
             retry_started = None
             try:

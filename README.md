@@ -30,7 +30,7 @@ Antes de executar, instale Python 3, PyQt6, NumPy, evdev, dbus-python e Pillow p
 Abra a HUD, selecione a vara, equipe-a no jogo e deixe o Roblox em foco. **F8** inicia ou pausa a pesca e **F10** encerra o programa. Os atalhos podem ser alterados. Os comandos vão para a janela em foco. Pare antes de trocar de aplicativo.
 
 - **Lançamento** com detecção da barra vertical, previsão do pico, calibração de área e opção de tempo fixo.
-- **Shake** com Enter automático, intervalo configurável e detecção do início da captura.
+- **Shake** com Enter automático e navegação opcional. Em **Ajustes → Shake**, marque **Alternar navegação da interface a cada Shake** e selecione a tecla usada pelo Roblox. Comece com a navegação desligada. Quando a barra de pesca já está confirmada, o macro pula o Shake.
 - **Captura** com acompanhamento do peixe, modo de precisão e previsão de movimento.
 - **Varas** com Normal, Merlin’s Staff, Geral e perfis personalizados. Ajuste as cores, a tolerância e a área da barra horizontal para cada perfil personalizado.
 - **Ciclos** com contador, registro de atividade e opção de parar após uma quantidade definida ou continuar indefinidamente.

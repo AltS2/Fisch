@@ -68,6 +68,64 @@ class Recuperacao(unittest.TestCase):
                      reel_timeout=600, loop_sleep=.04, shake_start_delay=.1,
                      reel_end_grace=.3, max_fails=2)))
 
+    def test_reel_direto_apos_lancar_nao_envia_teclas(self):
+        g = self.game
+        f.CFG.update(nav_key_once=True, infinite=False, cycle_limit=1, cast_mode="time")
+        g.image = g.fish
+        with patch.object(f, "reel", return_value=True) as reel:
+            f.session(g, g)
+        self.assertEqual([down for _, down in g.events], [True, False])
+        self.assertEqual(g.keys, [])
+        reel.assert_called_once()
+
+    def test_tecla_de_navegacao_e_shake_rapido(self):
+        g = self.game
+        nav = 25
+        f.CFG.update(key_navigation="KEY_P", shake_start_delay=.02, shake_timeout=.5)
+        enter = g.e.KEY_ENTER
+        for enabled, after, expected in [(True, 0, []), (True, 1, [nav, nav]),
+                                         (True, 2, [nav, enter, nav]),
+                                         (False, 1, [enter]), (True, 3, [nav, enter, enter, nav])]:
+            with self.subTest(enabled=enabled, after=after):
+                g.keys.clear()
+                f.CFG["nav_key_once"] = enabled
+                g.grab_region = lambda _: g.fish if len(g.keys) >= after else g.empty
+                self.assertTrue(f.shake(g, g, g))
+                self.assertEqual([k for _, k in g.keys], expected)
+
+    def test_navegacao_por_shake_com_saida_em_falhas(self):
+        g = self.game
+        f.CFG.update(nav_key_once=True, shake_timeout=.6)
+        nav = 43
+        for case in ("reel", "reel", "timeout", "capture", "stop", "instant"):
+            g.keys.clear()
+            def frame(area):
+                if case == "instant":
+                    return g.fish
+                if len(g.keys) >= 3:
+                    if case == "reel":
+                        return g.fish
+                    if case == "capture":
+                        raise OSError("GDI")
+                    if case == "stop":
+                        g.stopped = True
+                return g.empty
+            g.grab_region = frame
+            g.stopped = False
+            if case == "capture":
+                with self.assertRaises(OSError):
+                    f.shake(g, g, g)
+            else:
+                self.assertEqual(f.shake(g, g, g), case in ("reel", "instant"))
+            keys = [k for _, k in g.keys]
+            if case == "instant":
+                self.assertEqual(keys, [])
+            else:
+                self.assertEqual(keys[0], nav)
+                self.assertEqual(keys[-1], nav)
+                self.assertGreaterEqual(len(keys), 4)
+                self.assertEqual(set(keys[1:-1]), {g.e.KEY_ENTER})
+
     def test_auditoria_do_reel(self):
         g = self.game
         g.grab_region = lambda area: g.fish if g.t < .35 else g.empty

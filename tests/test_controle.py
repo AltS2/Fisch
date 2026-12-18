@@ -12,6 +12,24 @@ class Controle(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.object(f, "CFG", deepcopy(f.DEFAULTS)))
 
+    def test_frenagem_quando_peixe_para_apos_450ms(self):
+        for controller in (f.Controller, f.PrecisionController):
+            with self.subTest(controller=controller):
+                ctl = controller()
+                ctl.model = dict(screen=1920, right=700, left=700, delay=.05, drag=0)
+                ctl.screen = 1920
+                bar, speed = 400., 0.
+                pending = [False]*5
+                errors = []
+                for i in range(300):
+                    fish = 400 + min(90, i*2)
+                    pending.append(ctl.step(round(bar), fish, 80, i*.01))
+                    errors.append(bar-fish)
+                    dx, speed = f.fisica.advance(ctl.model, speed, pending.pop(0), .01)
+                    bar += dx
+                self.assertLess(max(errors), 28)
+                self.assertLess(max(errors[150:])-min(errors[150:]), 8)
+
     def test_pulsos_curtos_equilibrados_no_centro(self):
         for controller in (f.Controller, f.PrecisionController):
             for width in (24, 240):

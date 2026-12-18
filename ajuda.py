@@ -44,8 +44,11 @@ TIPS = {
         "Escolha entre repetir Enter até a barra de pesca aparecer ou enviar uma quantidade fixa. Nos dois casos, o macro para ao detectar o peixe e a barra.",
         "Press Enter until the fishing bar appears or send a fixed number of presses. Both stop early once the fish and bar are detected."),
     "nav_key_once": (
-        "Envia a tecla de barra invertida para ativar a navegação pelo teclado. Experimente se o Enter não selecionar os botões de Shake.",
-        "Sends the backslash key to turn on keyboard navigation. Try this if Enter does not select the Shake buttons."),
+        "Ativa a navegação antes do primeiro Enter e desativa ao sair do Shake. Comece com a navegação do Roblox desligada.",
+        "Enable navigation before the first Enter and disable it when leaving Shake. Start with Roblox navigation off."),
+    "key_navigation": (
+        "Escolha a tecla que abre e fecha a navegação da interface do Roblox. O padrão é a barra invertida.",
+        "Choose the key that opens and closes Roblox UI navigation. The default is backslash."),
     "shake_start_delay": (
         "Tempo entre soltar a vara e o primeiro Enter. Aumente se o jogo ainda estiver mostrando a animação de lançamento.",
         "Time from casting to the first Enter press. Increase it if the casting animation is still playing."),

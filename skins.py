@@ -197,6 +197,32 @@ def recolored(band, left, right, expected, tolerance, half, partial):
 
     l, end = nearest(expected-half), nearest(expected+half+1)
     source = "edges"
+    # Se a largura mudou de uma vez, busque um novo par em torno do
+    # centro previsto. As duas transições devem ter cores opostas.
+    if (l is None or end is None or abs(end-l-(2*half+1)) > max(6, half*.35)
+            or abs((l+end-1)/2-expected) > tolerance):
+        if 2 <= len(edges) <= 32:
+            delta = mid[:, edges].mean(0) - mid[:, edges-1].mean(0)
+            widths = edges[None, :] - edges[:, None]
+            error = abs(edges[:, None] + (widths-1)/2 - expected)
+            pairs = ((widths >= 10) & (widths <= w*.92)
+                     & (error <= np.minimum(min(tolerance, 12), widths*.25))
+                     & ((delta @ delta.T) < 0))
+            if pairs.any():
+                cost = error + .01*abs(widths-(2*half+1))
+                i, j = np.unravel_index(np.where(pairs, cost, np.inf).argmin(), pairs.shape)
+                l, end = int(edges[i]), int(edges[j])
+                source = "resize"
+    # Em uma troca de tamanho, o marcador pode ocultar a nova ponta.
+    # Só infira essa ponta se uma única borda refletida cair no marcador.
+    if partial and l is None and end is None and len(edges) <= 32:
+        mirrors = np.rint(2*expected+1-edges).astype(int)
+        candidates = np.flatnonzero((mirrors >= left-4) & (mirrors <= right+5)
+                                    & (abs(edges-mirrors) <= w*.92))
+        if len(candidates) == 1:
+            k = candidates[0]
+            l, end = sorted((int(edges[k]), int(mirrors[k])))
+            source = "partial"
     if l is None or end is None:
         # O peixe pode cobrir exatamente uma ponta.
         if not partial or (l is None and end is None):
@@ -209,7 +235,7 @@ def recolored(band, left, right, expected, tolerance, half, partial):
         source = "partial"
     center = (l+end-1)/2
     if (not 0 <= l < end <= w or end-l < 10 or abs(center-expected) > tolerance
-            or abs(end-l-(2*half+1)) > max(6, half*.35)):
+            or (source == "edges" and abs(end-l-(2*half+1)) > max(6, half*.35))):
         return None
     # O cenário precisa mudar acima e abaixo da faixa, fora do marcador.
     xs = np.arange(l, end)

@@ -33,7 +33,8 @@ GROUPS = {
     },
     "Shake": {
         "shake_mode": "Envio de Enter",
-        "nav_key_once": "Enviar a tecla \\ uma vez ao iniciar",
+        "nav_key_once": "Alternar navegação da interface a cada Shake",
+        "key_navigation": "Tecla de navegação",
         "shake_start_delay": "Espera antes do primeiro Enter (s)",
         "shake_interval": "Intervalo entre Enters (s)",
         "shake_timeout": "Limite no modo contínuo (s)",
@@ -74,7 +75,16 @@ GROUPS = {
         "max_fails": "Falhas seguidas antes de pausar",
     },
 }
+# Uma tecla simples, com o mesmo identificador no evdev e no Win32.
+NAV_KEYS = ["BACKSLASH", "SLASH", "SEMICOLON", "APOSTROPHE", "LEFTBRACE",
+            "RIGHTBRACE", "GRAVE", "COMMA", "DOT", "MINUS", "EQUAL", "TAB",
+            "SPACE", "BACKSPACE", "ESC", "CAPSLOCK", "UP", "DOWN", "LEFT", "RIGHT",
+            "HOME", "END", "INSERT", "DELETE", "PAGEUP", "PAGEDOWN",
+            *"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", *("F"+str(i) for i in range(1, 13)),
+            *("KP"+str(i) for i in range(10))]
+
 OPTIONS = {
+    "key_navigation": {"KEY_"+k: (r"\ (Backslash)" if k == "BACKSLASH" else k) for k in NAV_KEYS},
     "theme": {"blue": "Azul", "amoled": "AMOLED", "white": "Branco"},
     "rod": {"normal": "Normal", "merlin": "Merlin's Staff", "general": "Geral"},
     "language": {"pt_BR": "Português (Brasil)", "en_US": "English"},
@@ -281,6 +291,8 @@ def validate(cfg, defaults):
             raise ValueError(tr("Informe um número inteiro de ciclos."))
         elif not (0 <= value <= maximum(key)) or value < minimum(key):
             raise ValueError(tr("Valor inválido para {}.").format(key))
+    if cfg["nav_key_once"] and cfg["key_navigation"] in (cfg["key_toggle"], cfg["key_quit"]):
+        raise ValueError(tr("Escolha outra tecla de navegação. Este atalho já controla o macro."))
     if cfg["key_toggle"] == cfg["key_quit"]:
         raise ValueError(tr("Escolha atalhos diferentes."))
     if cfg["cast_hold_max"] < cfg["cast_hold"]:
@@ -484,7 +496,11 @@ class Settings(W.QDialog):
         actions.addButton(tr("Cancelar"), W.QDialogButtonBox.ButtonRole.RejectRole).clicked.connect(self.reject)
         actions.addButton(tr("Salvar"), W.QDialogButtonBox.ButtonRole.AcceptRole).clicked.connect(self.save)
         root.addWidget(actions)
+        toggle = self.fields["nav_key_once"]
+        navigation = self.fields["key_navigation"]
+        toggle.toggled.connect(navigation.setEnabled)
         self.populate(self.engine.CFG)
+        navigation.setEnabled(toggle.isChecked())
         self.rejected.connect(lambda: apply_theme(self.engine.CFG["theme"]))
 
     def ready_to_restart(self):

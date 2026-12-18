@@ -233,6 +233,25 @@ class Interface(unittest.TestCase):
         self.addCleanup(self.w.close)
         self.model = fisica.fit([trace()], 1920, True)
 
+    def test_navegacao_ajustes_antigos_e_reabertura(self):
+        f.SETTINGS.write_text('{"nav_key_once": false}')
+        hud.load_settings(f)
+        dialog = hud.Settings(self.w)
+        field = dialog.fields["key_navigation"]
+        self.assertEqual(field.currentData(), "KEY_BACKSLASH")
+        self.assertFalse(field.isEnabled())
+        dialog.fields["nav_key_once"].setChecked(True)
+        self.assertTrue(field.isEnabled())
+        field.setCurrentIndex(field.findData("KEY_P"))
+        dialog.save()
+        f.CFG.update(key_navigation="KEY_BACKSLASH", nav_key_once=False)
+        hud.load_settings(f)
+        self.assertEqual(f.CFG["key_navigation"], "KEY_P")
+        self.assertTrue(f.CFG["nav_key_once"])
+        for key in ("KEY_ENTER", f.CFG["key_toggle"], f.CFG["key_quit"]):
+            with self.assertRaises(ValueError):
+                hud.validate(dict(f.CFG, key_navigation=key), f.DEFAULTS)
+
     def test_padrao_perfil_comparacao_e_reabertura(self):
         w = self.w
         w.save_physics("default", self.model)
