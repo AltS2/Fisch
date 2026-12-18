@@ -11,6 +11,8 @@ from pathlib import Path
 from time import monotonic
 
 import fisica
+import atualizacao
+import shutil
 import hotbar
 from idioma import help_text, set_language, tr
 
@@ -460,6 +462,19 @@ class Settings(W.QDialog):
                     self.fields[k].valueChanged.connect(update_wait)
                 form.addRow(total)
                 form.addRow(W.QLabel(tr("Use nomes como KEY_F8 e KEY_F10. Evite F9 no Roblox.")))
+        self.update_row = W.QHBoxLayout()
+        self.update_status = W.QLabel("Fisch " + atualizacao.VERSION)
+        self.update_status.setWordWrap(True)
+        self.update_button = W.QPushButton(tr("Verificar atualização"))
+        self.update_button.clicked.connect(self.update_action)
+        self.update_row.addWidget(self.update_status, 1)
+        self.update_row.addWidget(self.update_button)
+        root.addLayout(self.update_row)
+        self.release = None
+        self.update_poll = C.QTimer(self)
+        self.update_poll.timeout.connect(self.update_result)
+        if parent.pending_update:
+            self.ready_to_restart()
         actions = W.QDialogButtonBox()
         actions.addButton(tr("Restaurar padrões"), W.QDialogButtonBox.ButtonRole.ResetRole).clicked.connect(
             lambda: self.populate(self.engine.DEFAULTS))
@@ -468,6 +483,62 @@ class Settings(W.QDialog):
         root.addWidget(actions)
         self.populate(self.engine.CFG)
         self.rejected.connect(lambda: apply_theme(self.engine.CFG["theme"]))
+
+    def ready_to_restart(self):
+        self.update_status.setText(tr("Atualização verificada. Reinicie para concluir."))
+        self.update_button.setText(tr("Reiniciar agora"))
+
+    def update_action(self):
+        window = self.parent()
+        if window.busy or window.closing or window.updating:
+            return
+        if window.pending_update:
+            window.restart_requested = True
+            self.reject()
+            C.QTimer.singleShot(0, window.close)
+            return
+        release = self.release
+        root = self.engine.SETTINGS.resolve().parent
+        result = self.update_queue = queue.SimpleQueue()
+
+        def run():
+            try:
+                result.put(atualizacao.download(root, release) if release else atualizacao.check())
+            except Exception as exc:
+                result.put(exc)
+
+        self.update_status.setText(tr("Baixando e verificando…") if release else tr("Consultando GitHub…"))
+        window.updating = True
+        self.setEnabled(False)
+        self.update_poll.start(80)
+        threading.Thread(target=run, daemon=True).start()
+
+    def update_result(self):
+        try:
+            result = self.update_queue.get_nowait()
+        except queue.Empty:
+            return
+        self.update_poll.stop()
+        self.parent().updating = False
+        self.setEnabled(True)
+        if isinstance(result, Exception):
+            self.update_status.setText(tr("Falha na atualização. Tente novamente."))
+            self.update_status.setToolTip(str(result))
+            self.update_button.setText(tr("Verificar atualização"))
+            self.release = None
+        elif self.release:
+            self.parent().pending_update = result
+            self.ready_to_restart()
+        elif result:
+            self.release = result
+            self.update_status.setText(tr("Versão disponível • {}").format(result[0]))
+            self.update_button.setText(tr("Atualizar"))
+        else:
+            self.update_status.setText(tr("Fisch {} está atualizado.").format(atualizacao.VERSION))
+
+    def reject(self):
+        if not self.parent().updating:
+            super().reject()
 
     def populate(self, values):
         for key, field in self.fields.items():
@@ -1140,6 +1211,8 @@ class Window(W.QMainWindow):
         self.stop = threading.Event()
         self.navigate = threading.Event()
         self.busy = self.closing = False
+        self.updating = self.restart_requested = False
+        self.pending_update = None
         self.catch_pending = None
         self.calibration = None
         self.armed = False
@@ -1694,6 +1767,9 @@ class Window(W.QMainWindow):
                     self.showNormal()
 
     def closeEvent(self, event):
+        if self.updating:
+            event.ignore()
+            return
         self.closing = True
         self.request_stop()
         if self.busy:
@@ -1718,4 +1794,14 @@ def launch(engine):
         return
     window = Window(engine)
     window.show()
-    app.exec()
+    try:
+        app.exec()
+    finally:
+        lock.unlock()
+    if window.restart_requested:
+        try:
+            atualizacao.restart(window.pending_update)
+        except Exception as exc:
+            W.QMessageBox.critical(None, "Fisch", tr("Falha na atualização. Tente novamente.") + "\n" + str(exc))
+    elif window.pending_update:
+        shutil.rmtree(window.pending_update[0], ignore_errors=True)

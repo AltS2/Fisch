@@ -2,9 +2,17 @@
 
 Macro local de pesca para Roblox no Linux com KDE Plasma e Wayland. O programa lê imagens do jogo, estima onde estão a barra e o peixe e envia comandos de teclado e mouse. A interface PyQt6 reúne controles, perfis de varas e itens, calibragem, registro de eventos e métricas. Este guia acompanha a versão independente desta pasta. A integração no WayClick tem seu próprio código.
 
+## Atualizações pelo GitHub
+
+Na janela de ajustes, clique em **Verificar atualização** (*Check update*). Se houver um release estável mais recente do AltS2/Fisch, clique em **Atualizar** (*Update*). O Fisch baixa o pacote para uma pasta temporária ao lado do programa e verifica o tamanho e o SHA-256 informado pela API do GitHub. **Reiniciar agora** (*Restart now*) conclui a substituição e reabre a HUD. Você pode fechar os ajustes e voltar durante a mesma sessão. Sair do programa sem pedir o reinício descarta a atualização preparada. Salve alterações de configuração antes de atualizar.
+
+A verificação só ocorre a pedido. A instalação exige permissão de gravação na pasta do Fisch e preserva `ajustes.json`, perfis, calibrações e auditorias. O SHA-256 detecta um arquivo diferente do indicado pelo GitHub. Não é uma assinatura digital.
+
+Para publicar uma nova versão, ajuste `VERSION` em `atualizacao.py` nas duas plataformas e use a mesma tag numérica com prefixo v, por exemplo `v2026.12.17.2`. Mantenha os nomes `Fisch.exe`, `Fisch-Windows-fonte.zip` (arquivos na raiz) e `Fisch-Linux-KDE-Wayland.zip` (pasta `Fisch-Linux/`). Os ZIPs devem incluir os módulos de `FILES`, inclusive `atualizacao.py`. Atualize essa lista antes de introduzir dependências novas em outro release. O programa só oferece versões posteriores à instalada.
+
 ## Onde começar
 
-Para iniciar, use `/usr/bin/python3 fisch.py` na pasta do projeto. O bloco `__main__` carrega os ajustes e chama `hud.launch`. Importar `fisch` em um teste deixa os padrões em memória até que o teste carregue ou substitua a configuração.
+O atalho abre `/usr/bin/python3 fisch.py` com o caminho completo do arquivo. O bloco `__main__` carrega os ajustes e chama `hud.launch`. Importar `fisch` em um teste deixa os padrões em memória até que o teste carregue ou substitua a configuração.
 
 | Quero investigar | Onde procurar |
 | --- | --- |
@@ -21,9 +29,9 @@ Para iniciar, use `/usr/bin/python3 fisch.py` na pasta do projeto. O bloco `__ma
 
 1. A janela inicia uma tarefa em segundo plano. O motor envia eventos por `report`. A interface consome a fila na tarefa principal. Preserve essa separação ao adicionar mensagens ou métricas.
 2. `session` cria a agenda, a captura e os dispositivos virtuais. Pode usar itens imediatamente e enviar a tecla de navegação. `cast` segura o clique e decide quando soltar. A barra vertical do lançamento e a faixa horizontal da pesca têm calibrações independentes.
-3. `shake` envia Enter enquanto procura o minigame. `reel` acompanha o marcador e controla o clique. As duas fases precisam observar a mesma área. Uma perda breve de imagem pode acontecer durante a pesca.
+3. `shake` repete Enter no intervalo configurado até confirmar o reel ou atingir o limite do modo escolhido. Ao ver barra e peixe juntos, suspende os Enters por duas novas capturas com pausas de 15 ms. Se a distância entre o peixe e o centro exceder duas larguras da barra, exige seis novas capturas. Se o par sumir ou a barra saltar mais de 15% da região entre imagens, retoma os Enters sem reiniciar a contagem nem o prazo. `reel` acompanha o marcador e controla o clique. As duas fases precisam observar a mesma área. Uma perda breve de imagem pode acontecer durante a pesca.
 4. Após um recolhimento considerado concluído, o motor registra um ciclo, verifica o limite, espera `after_catch_wait`, atende os itens vencidos e volta ao lançamento. O contador representa ciclos inferidos pela imagem. O programa não lê a recompensa do jogo.
-5. Se o lançamento foi ignorado, investigue `CAST_NO_RISE` e `CAST_UNCONFIRMED`. Na recuperação, o motor procura um minigame tardio antes de lançar de novo. Há espera interrompível e limite de falhas consecutivas em `max_fails`. Preserve a liberação do clique em erros e no encerramento.
+5. Se o lançamento foi ignorado, investigue `CAST_NO_RISE` e `CAST_UNCONFIRMED`. Um lançamento incerto permite até 2,5 s de shake. Na primeira tentativa sem subida logo após um ciclo, o motor aproveita a espera de recuperação para tentar o shake por até 0,3 s após o atraso inicial. Antes de relançar, confirma se um reel apareceu tarde. Um reel sem nenhuma leitura válida recebe o status `unconfirmed` e não soma um ciclo. Há espera interrompível e limite de falhas consecutivas em `max_fails`. Preserve a liberação do clique em erros e no encerramento.
 
 O limite de ciclos recomeça a cada sessão. A HUD acumula os ciclos e o tempo ativo entre pausas até o usuário zerar as métricas. A média usa ciclos × 60 / segundos ativos. O relógio usa tempo monotônico.
 
@@ -38,6 +46,8 @@ Se o marcador e a seta encobrirem parte da barra, a detecção tenta unir os doi
 Os dois controles estimam a velocidade relativa entre peixe e barra e reduzem a faixa dos pulsos quando o peixe acelera. O padrão usa a antecipação e as margens manuais. **Precisão máxima** dá mais peso aos movimentos recentes nas viradas. Com física calibrada, parte de 190 ms de antecipação e ajusta a frenagem pela velocidade relativa. Sem modelo usa de 125 a 140 ms conforme a largura. A largura limita o deslocamento previsto do peixe nos dois casos. Se a imagem ou o marcador sumir durante os pulsos, o controle solta o clique na primeira leitura após 35 ms ou antes, conforme `gap_keep`.
 
 Durante o reel, os dois controles usam `tracking=True`. Assim, a detecção Normal aceita uma faixa mais estreita acompanhada do marcador. O início pelo shake continua exigindo a largura configurada em `bar_min_width` no modo Normal.
+
+Nos dois controles, uma virada ou arrancada pode substituir a velocidade média pela mais recente. A janela curta usa de 12 a 40 ms e exige pelo menos 3 px de movimento a 120 px/s ou mais. A troca ocorre se o sentido mudou ou se a diferença de velocidade atingiu 75 px/s. Com física calibrada, a projeção reduz a contribuição das velocidades acima de 60 px/s em até 35% para evitar ultrapassar o peixe depois de um pico. Em Precisão máxima, o teto de antecipação do peixe varia de 55 a 90 px conforme a largura, antes do ajuste pela física.
 
 ### Frenagem progressiva e auditoria
 
@@ -78,13 +88,19 @@ A entrada de `detect` é um recorte NumPy RGB de altura × largura × 3. As regi
 - **Geral** tenta Merlin, depois a geometria em `skins.detect` e por último Normal. A primeira leitura aceita vence. Se houver uma leitura incorreta, identifique qual etapa a devolveu.
 - **Personalizado** usa o perfil selecionado em `presets`. Com `shapes` ativo tenta a geometria antes das cores. Perfis antigos sem essa chave continuam usando cores. `rgb`, `end` e `tol` descrevem a faixa. `fish_rgb` e `fish_tol` permitem ajustar o marcador separadamente. O motor não percorre todos os perfis salvos.
 
+Nos modos Normal, Merlin, Geral e nos perfis com `shapes`, o detector também procura a faixa marrom-avermelhada quando o peixe está fora da barra ou junto à ponta. Ele usa a altura do marcador e compara a faixa com o cenário acima e abaixo. Uma faixa branca ou rosa envolvendo o marcador tem prioridade. Perfis configurados apenas por cor mantêm as cores escolhidas.
+
 ### Acompanhamento entre quadros
+
+Durante os 600 ms seguintes à leitura da faixa marrom, se o marcador encobrir uma ponta, o rastreador pode estimar o centro pela outra ponta e pela largura recente. Isso exige uma medição confirmada nos últimos 85 ms e uma estimativa mais próxima do movimento previsto.
 
 `reel_reader` cria um `skins.Tracker` por reel, inclusive na calibração. Todos os modos verificam o deslocamento do centro com base na velocidade recente, no tempo entre imagens e na aceleração calibrada quando disponível. Uma mudança de resolução ou um intervalo de 120 ms sem leitura aceita reinicia a busca. O marcador pode virar rapidamente sem obedecer à física da barra.
 
-No modo Geral e em perfis com contornos, o rastreador guarda em memória pequenas amostras das duas bordas e do marcador. Compara intensidade, tolera mudanças de paleta e procura cada elemento separadamente. Quando a aparência muda demais, volta ao detector do perfil. Normal, Merlin e perfis apenas por cor mantêm seus critérios de cor.
+No modo Geral e em perfis com contornos, o rastreador guarda em memória pequenas amostras das duas bordas e do marcador. Compara intensidade, tolera mudanças de paleta e procura cada elemento separadamente. Quando a aparência muda demais, volta ao detector do perfil. Perfis personalizados apenas por cor continuam restritos à sua paleta.
 
-A chave `source` da auditoria distingue a detecção completa (`detector`), o acompanhamento de duas bordas (`edges`) e uma reconstrução (`partial`). Para reconstruir é preciso ver o marcador junto à borda ausente e identificar a outra borda. O rastreador pode reutilizar a largura por até 300 ms desde a última confirmação e inferir uma redução abrupta por até 60 ms. A calibração exclui essas estimativas do ajuste da física. O controle também mantém o filtro de 85 ms para perdas parciais de largura nas leituras completas. O botão de teste com imagem única não exercita a memória temporal.
+Durante um reel já identificado, Normal, Merlin, Geral e perfis com contornos podem recuperar uma barra que mudou de cor mesmo sem trilho visível. Para isso, `skins.recolored` precisa identificar as bordas pelo contraste em pelo menos um canal, perto da posição prevista, com a linha do peixe reconhecida pela cor configurada. A busca ignora o contorno imediato da linha e verifica o contraste acima e abaixo da faixa. Quando uma ponta fica atrás do marcador, esse método pode usar a largura confirmada por até 120 ms. Ele não inicia o reel nem altera os critérios do shake.
+
+A chave `source` da auditoria distingue a detecção completa (`detector`), o acompanhamento de duas bordas (`edges`) e uma reconstrução (`partial`). Para reconstruir é preciso ver o marcador junto à borda ausente e identificar a outra borda. O rastreador pode reutilizar a largura por até 300 ms desde a última confirmação dos contornos (450 ms em barras de até 40 px com uma borda e o marcador visíveis) e inferir uma redução abrupta por até 60 ms. A calibração exclui essas estimativas do ajuste da física. O controle também mantém o filtro de 85 ms para perdas parciais de largura nas leituras completas. O botão de teste com imagem única não exercita a memória temporal.
 
 Em `skins.py`, `_metallic` procura reflexos quando a base se mistura ao fundo. `_rails` e `_boxes` procuram bordas horizontais alinhadas. `_marker` procura traços verticais que ultrapassam a faixa. Teste também com o peixe fora da barra, nas pontas, com a barra estreita e sem marcador. Uma imagem com ambos centralizados pode esconder um erro de rastreamento.
 

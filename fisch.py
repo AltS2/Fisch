@@ -192,11 +192,47 @@ def mask_merlin(strip):
     return pink | white
 
 
+def mask_alert(strip):
+    """Faixa de erro translúcida. O fundo altera o brilho e a saturação."""
+    r, g, b = strip.astype(np.int16).transpose(2, 0, 1)
+    return ((r >= 62) & (r <= 140) & (g >= 22) & (g <= 82) & (b >= 20) & (b <= 84)
+            & (r-g >= 26) & (r-g <= 84) & (np.abs(g-b) <= 15))
+
+
+def alert_bar(band, fish, gap):
+    # A linha vertical ultrapassa a barra. Exija preenchimento no meio
+    # e contraste com o cenário acima e abaixo para não seguir o fundo.
+    h, w = band.shape[:2]
+    mid = band[h//4:h-h//4]
+    score = mask_alert(mid).mean(axis=0)
+    cols = np.flatnonzero(score >= .55)
+    minimum = max(10, h//5)
+    if len(cols) < minimum:
+        return None
+    # Uma barra clara envolvendo o peixe tem prioridade sobre o cenário vermelho.
+    light = np.flatnonzero(mask_merlin(mid).mean(axis=0) >= .55)
+    if any(a < fish < b and b-a+1 >= minimum for a, b in bar_runs(light, gap, fish)):
+        return None
+    rim = max(1, h//12)
+    for l, r in sorted(bar_runs(cols, gap, fish), key=lambda pair: pair[0]-pair[1]):
+        # A faixa de alerta só aparece com o peixe fora ou sobre uma ponta.
+        if l+gap < fish < r-gap:
+            continue
+        if not minimum <= r-l+1 <= .92*w or score[l:r+1].mean() < .60:
+            continue
+        span = slice(l, r+1)
+        fill = mid[:, span].mean(axis=0)
+        if all((np.abs(edge[:, span].mean(axis=0)-fill).max(axis=1) >= 12).mean() >= .55
+               for edge in (band[:rim], band[-rim:])):
+            return dict(bar_l=l, bar_r=r, bar_c=(l+r)/2, fish_x=fish, alert=True)
+    return None
+
+
 def detect_merlin(img):
-    return detect_colored(img, mask_merlin)
+    return detect_colored(img, mask_merlin, alert=True)
 
 
-def detect_colored(img, color_mask, preset=None):
+def detect_colored(img, color_mask, preset=None, *, alert=False, recovery=None):
     """Mede a largura atual da barra usando a linha do peixe como referência."""
     # Use a cor da linha do peixe para isolar a faixa do jogo
     # e excluir as asas, reflexos e outros objetos claros acima e abaixo.
@@ -221,13 +257,21 @@ def detect_colored(img, color_mask, preset=None):
             right += 1
         if not 2 <= right - left + 1 <= height * .45:
             continue
+        if recovery is not None:
+            return skins.recolored(frame[top:bottom+1], left, right, *recovery)
         fish = (left + right) / 2
         pad = height // 5
         strip = frame[top + pad:bottom + 1 - pad]
+        gap = max(CFG["bar_gap_px"], right - left + 5)
+        if alert:
+            result = alert_bar(frame[top:bottom+1], fish, gap)
+            if result is not None:
+                return result
+        if color_mask is None:
+            continue
         matches = color_mask(strip)
         cols = np.flatnonzero(matches.mean(axis=0) >= .45)
         # Una os lados quando o marcador cobre o meio da barra pequena.
-        gap = max(CFG["bar_gap_px"], right - left + 5)
         runs = bar_runs(cols, gap, fish)
         if not runs:
             continue
@@ -240,7 +284,7 @@ def detect_colored(img, color_mask, preset=None):
 def detect_preset(img, preset):
     # Um perfil antigo permanece estritamente por cor até o usuário optar pelas skins.
     if preset.get("shapes"):
-        result = skins.detect(img)
+        result = detect_colored(img, None, preset, alert=True) or skins.detect(img)
         if result is not None:
             return result
     return detect_colored(img, lambda strip: mask_preset(strip, preset), preset)
@@ -258,6 +302,10 @@ def detect(img, *, tracking=False):
         if result is not None or CFG["rod"] == "merlin":
             return result
         result = skins.detect(img)
+        if result is not None:
+            return result
+    elif CFG["rod"] == "normal":
+        result = detect_colored(img, None, alert=True)
         if result is not None:
             return result
     return detect_normal(img, tracking=tracking)
@@ -318,8 +366,28 @@ class _PulseControl:
         self.commands = deque()
         self.tracker = fisica.BarTracker()
 
+    @staticmethod
+    def fast_target(samples, speed):
+        """Nas arrancadas e viradas, descarte a direção antiga sem amplificar tremores."""
+        now, _, fish = samples[-1]
+        for t, _, old in reversed(samples):
+            dt = now-t
+            if dt < .012:
+                continue
+            delta = fish-old
+            if dt <= .040 and abs(delta) >= 3:
+                recent = delta/dt
+                if abs(recent) >= 120 and (recent*speed <= 0 or abs(recent-speed) >= 75):
+                    return recent
+            break
+        return speed
+
     def correction(self, offset, speed, fish_v, horizon, now, window):
         """Projete até a próxima resposta visível e freie pela velocidade relativa."""
+        # Uma arrancada não costuma manter o pico de velocidade por todo o
+        # tempo de frenagem. Preserve a direção e limite a extrapolação.
+        if self.model and abs(fish_v) > 60:
+            fish_v *= max(.65, 60/abs(fish_v))
         self.bar_v, self.fish_v = speed, fish_v
         self.relative = speed - fish_v
         self.projection = horizon
@@ -415,6 +483,7 @@ class Controller(_PulseControl):
         if dt >= .02:
             v = (bar_c - b) / dt
             fish_v = max(-350., min(350., (fish_x - fish) / dt))
+        fish_v = max(-350., min(350., self.fast_target(self.hist, fish_v)))
         err = fish_x - bar_c
         predicted = self.correction(err, v, fish_v, CFG["lead"], now, dt)
         db = max(CFG["deadband_px"], CFG["deadband_frac"] * bar_w)
@@ -455,7 +524,8 @@ class PrecisionController(_PulseControl):
         # A barra só recebe segurar/soltar. Antecipe a frenagem e limite
         # a previsão do peixe para não perseguir saltos isolados da imagem.
         horizon = .19 if self.model else min(.14, .125 + bar_w * .00015)
-        cap = max(32, min(90, bar_w * .65))
+        fish_v = self.fast_target(samples, fish_v)
+        cap = max(55, min(90, bar_w * .65))
         target_v = max(-cap / horizon, min(cap / horizon, fish_v))
         error = self.correction(fish_x - bar_c, bar_v, target_v, horizon, now, window)
         margin = max(1.5, min(5, bar_w * .025))
@@ -715,7 +785,31 @@ def preset_region(preset, general=False):
     return area
 
 
-def shake(inp, scr, stop, unconfirmed=False, *, observe=None):
+def confirm_reel(scr, stop, first, *, tracking=False, observe=None):
+    """Confirme a abertura em pelo menos três capturas antes de sair do shake."""
+    if not first or first["fish_x"] is None:
+        return False
+    # Uma faixa pequena longe do marcador também pode ser um detalhe do cenário.
+    width = first["bar_r"] - first["bar_l"] + 1
+    distant = abs(first["fish_x"] - first["bar_c"]) > 2 * width
+    previous = first
+    for _ in range(6 if distant else 2):
+        if stop.wait(.015):
+            return False
+        image = scr.grab_region(capture_region())
+        current = detect(image, tracking=tracking)
+        if observe:
+            observe("shake", image, current)
+        if not current or current["fish_x"] is None:
+            return False
+        # A barra tem inércia mesmo quando o peixe salta para longe.
+        if abs(current["bar_c"] - previous["bar_c"]) > image.shape[1] * .15:
+            return False
+        previous = current
+    return not stop.is_set()
+
+
+def shake(inp, scr, stop, unconfirmed=False, *, observe=None, quick=False):
     phase(tr("Verificando lançamento") if unconfirmed else "Shake")
     start = time.monotonic() + CFG["shake_start_delay"]
     next_press = start
@@ -723,14 +817,15 @@ def shake(inp, scr, stop, unconfirmed=False, *, observe=None):
     until_reel = CFG["shake_mode"] == "until_reel"
     deadline = start + CFG["shake_timeout"] if until_reel else None
     if unconfirmed:
-        deadline = min(deadline if deadline is not None else float("inf"), start + 2.5)
+        cutoff = start + (.30 if quick else 2.5)
+        deadline = min(deadline, cutoff) if until_reel else cutoff
         log(tr("Lançamento incerto. Verificação de até {:g} s.").format(deadline - start))
     while not stop.is_set():
         image = scr.grab_region(capture_region())
         d = detect(image, tracking=observe is not None)
         if observe:
             observe("shake", image, d)
-        if d and d["fish_x"] is not None:
+        if confirm_reel(scr, stop, d, tracking=observe is not None, observe=observe):
             log(tr("Minigame detectado após {} Enter.").format(sent))
             return True
         now = time.monotonic()
@@ -759,7 +854,12 @@ def reel_reader(ctl):
     preset = CFG["presets"].get(CFG["rod"], {})
     shapes = CFG["rod"] == "general" or preset.get("shapes", False)
     tracker = skins.Tracker(ctl.model, ctl.screen, shapes)
-    return lambda image, stamp: tracker.read(image, stamp, locate)
+
+    def recover(image, *prediction):
+        return detect_colored(image, None, preset, recovery=prediction)
+
+    fallback = recover if shapes or CFG["rod"] in ("normal", "merlin") else None
+    return lambda image, stamp: tracker.read(image, stamp, locate, fallback)
 
 
 def save_reel(ctl, start, inputs, decisions, status):
@@ -834,8 +934,8 @@ def reel(inp, scr, stop):
                 if d is not None:
                     grace = max(grace, .65)
                 if now - last_seen >= grace:
-                    status = "ended"
-                    return True
+                    status = "ended" if position is not None else "unconfirmed"
+                    return position is not None
             else:
                 last_seen = now
                 current = (d["fish_x"], d["bar_l"], d["bar_r"])
@@ -1108,6 +1208,7 @@ def session(stop, navigate):
             navigate.set()
             log(tr("Tecla de navegação enviada."))
         while not stop.is_set():
+            retry_started = None
             try:
                 # Após uma falha, confira se a pesca apareceu tarde ou ainda
                 # está em curso antes de enviar outro clique de lançamento.
@@ -1116,21 +1217,25 @@ def session(stop, navigate):
                     active = detect(scr.grab_region(capture_region()), tracking=CFG["precision"])
                     if stop.is_set():
                         return
-                if active is not None and active["fish_x"] is not None:
+                resumed = confirm_reel(scr, stop, active, tracking=CFG["precision"])
+                if stop.is_set():
+                    return
+                if resumed:
                     log(tr("Minigame encontrado. Retomando sem lançar."))
                     ready = True
                 else:
                     result = cast(inp, scr, stop)
                     if not result or stop.is_set():
                         return
-                    if result is CAST_NO_RISE and completed and not fails:
-                        # O clique pode ter chegado durante a animação da captura.
-                        # Só a primeira repetição é rápida. A próxima iteração
-                        # verifica se o minigame já apareceu antes de clicar.
-                        log(tr("Sem subida após a pesca. Vou verificar a tela e tentar de novo."))
-                        ready = False
-                    else:
-                        ready = shake(inp, scr, stop, result in (CAST_NO_RISE, CAST_UNCONFIRMED))
+                    # A animação pode esconder a subida mesmo com a vara lançada.
+                    # Aproveite a espera da primeira repetição para enviar Enter.
+                    quick = result is CAST_NO_RISE and completed > 0 and not fails
+                    if quick:
+                        retry_started = time.monotonic()
+                    ready = shake(inp, scr, stop, result in (CAST_NO_RISE, CAST_UNCONFIRMED),
+                                  quick=quick)
+                    if ready:
+                        retry_started = None
                 if stop.is_set():
                     return
                 finished = ready and reel(inp, scr, stop)
@@ -1147,7 +1252,10 @@ def session(stop, navigate):
                     log(tr("Limite de falhas. Confira a área e a navegação do Roblox."))
                     return
                 phase(tr("Recuperando pesca • falha {}/{}").format(fails, CFG["max_fails"]))
-                if stop.wait(min(.45 * fails, 2.)):
+                delay = min(.45 * fails, 2.)
+                if retry_started is not None:
+                    delay = max(0., delay - (time.monotonic() - retry_started))
+                if stop.wait(delay):
                     return
                 continue
             fails = 0

@@ -1,8 +1,20 @@
 # Fisch
 
-Macro de pesca para Fisch no Roblox, com interface em português e inglês. Desenvolvido para Linux com KDE Plasma e Wayland.
+Macro de pesca para Fisch no Roblox, com interface em português e inglês. Disponível para Linux com KDE Plasma e Wayland e para Windows 11 x64.
 
-## Download
+## Downloads e atualizações
+
+- **Windows 11 x64** — baixe o [pacote portátil](https://github.com/AltS2/Fisch/releases/latest/download/Fisch-Windows-11-x64.zip), extraia tudo em uma pasta gravável e abra `Fisch.exe`. O [executável avulso](https://github.com/AltS2/Fisch/releases/latest/download/Fisch.exe) e o [código-fonte do Windows](https://github.com/AltS2/Fisch/releases/latest/download/Fisch-Windows-fonte.zip) também estão disponíveis. O executável não tem assinatura digital.
+- **Linux** — baixe o [pacote para KDE Wayland](https://github.com/AltS2/Fisch/releases/latest/download/Fisch-Linux-KDE-Wayland.zip) e execute `python3 fisch.py` na pasta extraída após instalar as dependências abaixo.
+- Consulte as [notas e somas SHA-256](https://github.com/AltS2/Fisch/releases/latest).
+
+**Versões anteriores à v2026.12.17.2** precisam de uma atualização manual. Feche o programa e faça uma cópia da pasta. No Windows, substitua apenas o executável. No Linux, preserve o seu `ajustes.json`, as calibrações e a auditoria.
+
+A partir da v2026.12.17.2, abra **Ajustes → Verificar atualização → Atualizar → Reiniciar agora** (*Settings → Check update → Update → Restart now*). O programa consulta os releases estáveis deste repositório, verifica o SHA-256 e mantém os dados locais. Conclua o reinício antes de sair do programa.
+
+No Windows, com a origem padrão (0, 0), deixe a janela Roblox em foco ao iniciar. Se mover ou redimensionar a janela, pause e inicie outra vez. O porte foi testado em um simulador com Wine. A validação no Roblox em Windows 11 nativo continua pendente.
+
+## Instalação pelo código-fonte do Linux
 
 ```bash
 curl -fL --retry 3 https://codeload.github.com/AltS2/Fisch/zip/refs/heads/main -o Fisch.zip

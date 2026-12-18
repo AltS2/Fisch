@@ -96,3 +96,46 @@ class Controle(unittest.TestCase):
                 self.assertEqual(ctl.reason, "brake_pwm")
                 self.assertEqual(set(states[-16:]), {True, False})
                 self.assertLess(ctl.demand*sign, 0)
+
+    def test_virada_rapida_supera_direcao_anterior(self):
+        for controller in (f.Controller, f.PrecisionController):
+            for sign in (-1, 1):
+                with self.subTest(controller=controller, sign=sign):
+                    ctl = controller()
+                    ctl.screen = 1920
+                    ctl.model = dict(screen=1920, right=700, left=700, delay=.055, drag=0)
+                    for i in range(11):
+                        ctl.step(400, 400+sign*(i-10)*3, 60, i*.008)
+                    ctl.step(400, 400-sign*2, 60, .088)
+                    held = ctl.step(400, 400-sign*4, 60, .096)
+                    self.assertEqual(held, sign < 0)
+                    self.assertLess(ctl.fish_v*sign, 0)
+
+    def test_tremor_de_um_pixel_nao_dispara_arrancada(self):
+        for controller in (f.Controller, f.PrecisionController):
+            ctl = controller()
+            for i in range(20):
+                ctl.step(400, 400+i%2, 80, i*.008)
+            self.assertLess(abs(ctl.fish_v), 80)
+
+    def test_viradas_com_inercia_e_atraso_de_50ms(self):
+        # Barra de 60 px, capturas a 100 Hz e mudanças de direção a cada 400 ms.
+        for controller in (f.Controller, f.PrecisionController):
+            for sign in (-1, 1):
+                with self.subTest(controller=controller, sign=sign):
+                    ctl = controller()
+                    ctl.model = dict(screen=1920, right=650, left=650, delay=.05, drag=0)
+                    ctl.screen = 1920
+                    bar = fish = 400.
+                    speed = 0.
+                    pending = [False]*5
+                    errors = []
+                    for i in range(600):
+                        direction = (0, 1, -1, 0, -1, 1)[(i//40) % 6]
+                        fish += sign * 125 * .01 * direction
+                        pending.append(ctl.step(round(bar), round(fish), 60, i*.01))
+                        errors.append(abs(bar-fish))
+                        dx, speed = f.fisica.advance(ctl.model, speed, pending.pop(0), .01)
+                        bar += dx
+                    self.assertLess(mean(errors), 27)
+                    self.assertLess(mean(error > 30 for error in errors), .40)

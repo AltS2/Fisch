@@ -157,6 +157,38 @@ class Tracking(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.object(fisch, "CFG", dict(deepcopy(fisch.DEFAULTS), rod="general")))
 
+    def test_troca_de_cor_sem_trilho_e_com_peixe_cruzando(self):
+        fisch.CFG["presets"] = {"custom:X": dict(rgb=[240]*3, tol=5, end=None, shapes=True)}
+        for rod in ("general", "normal", "merlin", "custom:X"):
+            fisch.CFG["rod"] = rod
+            for width in (36, 100, 236):
+                read = fisch.reel_reader(fisch.PrecisionController())
+                for i in range(45):
+                    color = [(240,)*3, (255, 10, 12), (91, 104, 35),
+                             (149, 111, 25), (240,)*3][i//9]
+                    img = np.zeros((96, 806, 3), np.uint8)
+                    x, fish = 360+i, 360+4*i
+                    img[24:64, x-width//2:x+width//2] = color
+                    img[12:76, fish-4:fish+4] = fisch.CFG["fish_rgb"]
+                    with self.subTest(rod=rod, width=width, frame=i):
+                        d = read(img, i/60)
+                        self.assertIsNotNone(d)
+                        self.assertAlmostEqual(d["bar_c"], x-.5, delta=3)
+                        self.assertAlmostEqual(d["fish_x"], fish-.5, delta=2)
+
+    def test_troca_de_cor_exige_marcador_e_memoria_recente(self):
+        fisch.CFG["rod"] = "merlin"
+        read = fisch.reel_reader(fisch.Controller())
+        img = np.zeros((96, 806, 3), np.uint8)
+        img[24:64, 240:440] = 240
+        img[12:76, 338:346] = fisch.CFG["fish_rgb"]
+        self.assertIsNotNone(read(img, 0))
+        img[:] = 0
+        img[24:64, 240:440] = (90, 110, 35)
+        self.assertIsNone(read(img, .01))
+        img[12:76, 338:346] = fisch.CFG["fish_rgb"]
+        self.assertIsNone(read(img, .2))
+
     def test_memoria_muda_cor_largura_e_posicao(self):
         track = fisch.skins.Tracker()
         first = scene(250, 300, 400)
@@ -206,3 +238,78 @@ class Tracking(unittest.TestCase):
         false = dict(bar_l=340, bar_r=459, bar_c=399.5, fish_x=20)
         result = track.read(changed, .01, lambda im: false)
         self.assertAlmostEqual(result["fish_x"], 404, delta=2)
+
+
+class Alerta(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.object(fisch, "CFG", dict(deepcopy(fisch.DEFAULTS), rod="general")))
+
+    def frame(self, left=44, width=274, fish=587, color=(87, 42, 40)):
+        img = np.full((108, 756, 3), (164, 104, 95), np.uint8)
+        img[0:24, 379:395] = 245  # brilho fora do trilho
+        img[39:67, 44:730] = (36, 26, 24)
+        img[35:71, left:left+width] = color
+        if width >= 80:
+            img[42:64, left+26:left+34] = 130
+            img[42:64, left+width-34:left+width-26] = 130
+        if fish is not None:
+            img[26:80, fish-3:fish+4] = (67, 75, 91)
+        return img
+
+    def test_transicao_e_retorno_nos_dois_sentidos(self):
+        fisch.CFG["presets"] = {"custom:A": dict(shapes=True, rgb=[240]*3, end=None, tol=5)}
+        for rod in ("general", "normal", "merlin", "custom:A"):
+            fisch.CFG["rod"] = rod
+            for left, fish in [(44, 587), (456, 118)]:
+                reader = fisch.reel_reader(fisch.PrecisionController())
+                for i, color in enumerate([(240,)*3, (87, 42, 40), (94, 39, 37), (240,)*3]):
+                    target = fish if i in (1, 2) else left+137
+                    with self.subTest(rod=rod, left=left, color=color):
+                        d = reader(self.frame(left, fish=target, color=color), i*.01)
+                        self.assertIsNotNone(d)
+                        self.assertAlmostEqual(d["bar_c"], left+136.5, delta=2)
+                        self.assertAlmostEqual(d["fish_x"], target, delta=2)
+
+    def test_alerta_estreito_e_canais_invertidos(self):
+        for width in (26, 48, 274):
+            img = self.frame(width=width)
+            for frame in [img, img[:, :, ::-1]]:
+                d = fisch.detect(frame, tracking=True)
+                self.assertIsNotNone(d)
+                self.assertEqual((d["bar_l"], d["bar_r"]), (44, 43+width))
+
+    def test_fundo_vermelho_e_perfil_estrito(self):
+        for img in [self.frame(fish=None), self.frame(width=0)]:
+            d = fisch.detect(img)
+            self.assertTrue(d is None or d["fish_x"] is None)
+        img = self.frame(width=0)
+        img[:, 44:318] = (87, 42, 40)
+        self.assertIsNone(fisch.detect(img))
+        p = dict(rgb=[240]*3, end=None, tol=5)
+        self.assertIsNone(fisch.detect_preset(self.frame(), p))
+
+    def test_bordas_de_baixo_contraste_e_reflexo_branco(self):
+        img = self.frame()
+        img[25:39, 44:318] = (108, 61, 59)
+        img[67:81, 44:318] = (108, 61, 59)
+        for tracking in (False, True):
+            d = fisch.detect(img, tracking=tracking)
+            self.assertAlmostEqual(d["bar_c"], 180.5, delta=1)
+            self.assertAlmostEqual(d["fish_x"], 587, delta=1)
+
+    def test_barra_branca_sobre_peixe_tem_prioridade(self):
+        img = self.frame()
+        img[35:71, 470:680] = 240
+        img[26:80, 584:591] = (67, 75, 91)
+        self.assertAlmostEqual(fisch.detect(img, tracking=True)["bar_c"], 574.5, delta=2)
+
+    def test_ponta_encoberta_apos_alerta(self):
+        tracker = fisch.skins.Tracker(shapes=False)
+        img = self.frame()
+        tracker.read(img, 0., fisch.detect)
+        partial = dict(bar_l=44, bar_r=307, bar_c=175.5, fish_x=312)
+        d = tracker.read(img, .01, lambda _: partial)
+        self.assertEqual((d["bar_c"], d["source"]), (180.5, "partial"))
+        shrink = dict(bar_l=49, bar_r=312, bar_c=180.5, fish_x=312)
+        d = tracker.read(img, .02, lambda _: shrink)
+        self.assertEqual((d["bar_l"], d["bar_r"]), (49, 312))

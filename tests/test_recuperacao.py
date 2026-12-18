@@ -19,6 +19,7 @@ class Jogo:
         self.t = 0.
         self.down = self.stopped = self.closed = False
         self.events = []
+        self.keys = []
         self.empty = np.zeros((80, 400, 3), np.uint8)
         self.light = self.empty.copy()
         self.light[20:60, 100:280] = 240
@@ -47,6 +48,7 @@ class Jogo:
         self.down = down
 
     def tap(self, key, delay=.02):
+        self.keys.append((self.t, key))
         self.wait(delay)
 
     def close(self):
@@ -178,6 +180,70 @@ class Recuperacao(unittest.TestCase):
         g.grab_region = frame
         self.assertTrue(f.reel(g, g, g))
         self.assertGreater(g.t, 12.)
+        self.assertFalse(g.down)
+
+    def test_shake_ignora_flash_e_continua_ate_reel(self):
+        g = self.game
+        def frame(area):
+            if g.t < .025 or .27 < g.t < .29 or g.t >= .85:
+                return g.fish
+            return g.light
+        g.grab_region = frame
+        self.assertTrue(f.shake(g, g, g))
+        self.assertGreaterEqual(len(g.keys), 6)
+        self.assertTrue(all(key == 28 and .1 <= t < .85 for t, key in g.keys))
+        self.assertGreater(g.keys[-1][0], .70)
+        self.assertLess(g.t, .95)
+
+    def test_shake_faixa_estreita_longe_do_peixe_por_80ms(self):
+        g = self.game
+        narrow = g.empty.copy()
+        narrow[20:60, 100:123] = 240
+        narrow[8:72, 300:308] = f.CFG["fish_rgb"]
+        self.assertIsNotNone(f.detect(narrow)["fish_x"])
+        g.grab_region = lambda area: narrow if g.t < .08 or g.t >= .5 else g.empty
+        self.assertTrue(f.shake(g, g, g))
+        self.assertGreaterEqual(len(g.keys), 3)
+        self.assertTrue(all(t < .5 for t, key in g.keys))
+        self.assertLess(g.t, .67)
+
+    def test_pausa_durante_confirmacao_nao_envia_enter(self):
+        g = self.game
+        g.image = g.fish
+        def pause(delay):
+            g.stopped = True
+            return True
+        g.wait = pause
+        self.assertFalse(f.shake(g, g, g))
+        self.assertFalse(g.keys)
+
+    def test_shake_contagem_preservada_apos_flash(self):
+        g = self.game
+        f.CFG.update(shake_mode="count", shake_presses=3, reel_wait_timeout=.2)
+        g.grab_region = lambda area: g.fish if g.t < .02 else g.empty
+        self.assertFalse(f.shake(g, g, g))
+        self.assertEqual(len(g.keys), 3)
+
+    def test_shake_apos_pesca_mesmo_sem_subida(self):
+        g = self.game
+        f.CFG.update(infinite=False, cycle_limit=2, after_catch_wait=0.)
+        casts = []
+        def frame(area):
+            if area == f.CFG["cast_region"]:
+                if not casts or casts[-1] != g.events[-1][0]:
+                    casts.append(g.events[-1][0])
+                return g.empty
+            age = g.t - casts[-1]
+            return g.fish if 1.15 < age < 1.65 else g.empty
+        g.grab_region = frame
+        f.session(g, g)
+        self.assertEqual(len(casts), 2)
+        self.assertEqual(self.messages.count(("cycle", 1)), 2)
+        self.assertTrue(any(t > casts[1] for t, key in g.keys if key == 28))
+
+    def test_reel_sem_nenhuma_leitura_nao_conta_captura(self):
+        g = self.game
+        self.assertFalse(f.reel(g, g, g))
         self.assertFalse(g.down)
 
     def test_modo_tempo_preserva_shake_longo(self):

@@ -88,3 +88,40 @@ class Metricas(unittest.TestCase):
         w.poll()
         self.assertEqual(w.elapsed.text(), "25:01:01")
         self.assertEqual(w.total.text(), "1")
+
+    def test_atualizacao_pela_hud(self):
+        import tempfile
+        from pathlib import Path
+        from PyQt6.QtTest import QTest
+        w = self.window
+        dialog = hud.Settings(w)
+        dialog.show()
+        temp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        stage = temp/".fisch-update-test"
+        stage.mkdir()
+        def click():
+            dialog.update_button.click()
+            for i in range(100):
+                if not w.updating:
+                    return
+                QTest.qWait(10)
+            self.fail("Consulta não retornou")
+        release = ("v9999.1.1", 1024, "0"*64)
+        with patch.object(hud.atualizacao, "check", side_effect=[OSError("offline"), None, release]), \
+             patch.object(hud.atualizacao, "download", return_value=(stage, release[2])) as download:
+            click()
+            self.assertIsNone(dialog.release)
+            self.assertTrue(dialog.isEnabled())
+            click()
+            self.assertIsNone(dialog.release)
+            click()
+            self.assertEqual(dialog.update_button.text(), hud.tr("Atualizar"))
+            download.assert_not_called()
+            click()
+            self.assertEqual(dialog.update_button.text(), hud.tr("Reiniciar agora"))
+            self.assertFalse(w.restart_requested)
+            dialog.reject()
+            dialog = hud.Settings(w)
+            self.assertEqual(dialog.update_button.text(), hud.tr("Reiniciar agora"))
+            click()
+            self.assertTrue(w.restart_requested)

@@ -13,6 +13,15 @@ def tr(text):
 
 
 ENGLISH = {
+    "Verificar atualização": "Check update",
+    "Atualizar": "Update",
+    "Reiniciar agora": "Restart now",
+    "Baixando e verificando…": "Downloading and verifying…",
+    "Consultando GitHub…": "Checking GitHub…",
+    "Falha na atualização. Tente novamente.": "Update failed. Try again.",
+    "Versão disponível • {}": "New version • {}",
+    "Fisch {} está atualizado.": "Fisch {} is up to date.",
+    "Atualização verificada. Reinicie para concluir.": "Update verified. Restart to finish.",
     "Calibrar física": "Calibrate physics",
     "Física inválida.": "Invalid physics model.",
     "Usar física calibrada": "Use calibrated physics",
