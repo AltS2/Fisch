@@ -28,7 +28,10 @@ CFG = dict(
     theme="blue",
     language="pt_BR",
     precision=False,
-    physics={},
+    # Física de referência. Atualizações não substituem uma medição do usuário.
+    physics=dict(right=663.0803890848186, left=622.927131211095, drag=0.,
+                 delay=.055, score=.8186721335378463, screen=1920,
+                 peak_right=180.15349169188175, peak_left=164.68858493356856),
     use_physics=True,
     rod="normal",
     presets={},
@@ -652,7 +655,7 @@ class Input:
 
 # =====================================================================
 # A fila da interface recebe mensagens sem tocar nos widgets a partir do motor.
-DEFAULTS = CFG.copy()
+DEFAULTS = dict(CFG, physics=CFG["physics"].copy())
 SETTINGS = Path(__file__).with_name("ajustes.json")
 report = None
 

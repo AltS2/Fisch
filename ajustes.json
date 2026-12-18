@@ -66,5 +66,16 @@
   "screen_offset": [
     0,
     0
-  ]
+  ],
+  "physics": {
+    "right": 663.0803890848186,
+    "left": 622.927131211095,
+    "drag": 0.0,
+    "delay": 0.055,
+    "score": 0.8186721335378463,
+    "screen": 1920,
+    "peak_right": 180.15349169188175,
+    "peak_left": 164.68858493356856
+  },
+  "use_physics": true
 }

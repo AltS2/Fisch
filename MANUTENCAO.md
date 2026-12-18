@@ -71,7 +71,11 @@ As calibrações guardam as decisões em cada tentativa do próprio JSON de `cal
 
 Para comparar varas, repita cada medição pelo menos três vezes mantendo resolução, taxa de quadros, isca e encantamentos estáveis. Alterne as varas para identificar mudanças de latência. Compare a variação entre repetições da mesma vara com as diferenças entre varas. Resultados semelhantes em poucas varas ainda não demonstram uma física universal.
 
-**Perfis e reversão.** Perfis antigos ou novos sem personalização usam a física padrão. No editor, **Salvar e calibrar física…** salva e seleciona o perfil e abre a calibração individual. **Usar física própria neste perfil** alterna entre o modelo salvo e o padrão sem apagar os dados. Até existir um modelo próprio válido, vale o padrão. Sem padrão medido, vale o controle original. Em **Ajustes → Controle**, desmarque **Usar física calibrada** para suspender globalmente a aplicação dos modelos.
+A partir da v2026.12.17.3, Linux e Windows usam a mesma física de referência desde a primeira pesca. O modelo foi medido em 1920 px de largura com atraso de 55 ms. O macro ajusta as distâncias à resolução. O atraso real pode variar entre equipamentos.
+
+Ao atualizar, a física padrão entra quando não existe medição global ou o campo estava vazio. Uma calibração global existente, as medições próprias dos perfis e a opção de desativar a física são preservadas. Novos perfis herdam o padrão. **Ajustes → Restaurar padrões → Salvar** recupera a referência e os demais ajustes de fábrica sem apagar as medições individuais.
+
+**Perfis e reversão.** Perfis antigos ou novos sem personalização usam a física padrão. No editor, **Salvar e calibrar física…** salva e seleciona o perfil e abre a calibração individual. **Usar física própria neste perfil** alterna entre o modelo salvo e o padrão sem apagar os dados. Até existir um modelo próprio válido, vale o padrão. Em **Ajustes → Controle**, desmarque **Usar física calibrada** para suspender globalmente a aplicação dos modelos.
 
 ### Como interpretar as medições
 

@@ -277,13 +277,50 @@ class Interface(unittest.TestCase):
         self.assertEqual(dialog.target.currentData(), "custom:Azul")
         dialog.reject()
 
+    def test_fisica_distribuida(self):
+        default = f.DEFAULTS["physics"]
+        self.assertTrue(fisica.valid(default))
+        self.assertEqual(default["screen"], 1920)
+        self.assertAlmostEqual(default["delay"], .055)
+        self.assertAlmostEqual(default["right"], 663.0803890848186)
+        self.assertAlmostEqual(default["left"], 622.927131211095)
+        self.assertEqual(fisica.selected(f.CFG), default)
+
+    def test_fisica_vazia_e_opcao_desativada(self):
+        for active in (False, True):
+            data = dict(physics={}, use_physics=active, cycle_limit=27)
+            f.SETTINGS.write_text(json.dumps(data), encoding="utf-8")
+            hud.load_settings(f)
+            self.assertTrue(fisica.valid(f.CFG["physics"]))
+            self.assertEqual(f.CFG["cycle_limit"], 27)
+            self.assertEqual(fisica.selected(f.CFG), f.DEFAULTS["physics"] if active else {})
+
+    def test_restaurar_fisica_so_ao_salvar_e_preservar_perfil(self):
+        profile = dict(rgb=[200]*3, end=None, tol=3, own_physics=True,
+                       physics=dict(self.model, left=1350))
+        f.CFG.update(physics=self.model, presets={"custom:A": profile}, rod="custom:A")
+        for save in (False, True):
+            dialog = hud.Settings(self.w)
+            dialog.populate(f.DEFAULTS)
+            if save:
+                dialog.save()
+            else:
+                dialog.reject()
+                self.assertEqual(f.CFG["physics"], self.model)
+        hud.load_settings(f)
+        self.assertTrue(fisica.valid(f.DEFAULTS["physics"]))
+        self.assertEqual(f.CFG["physics"], f.DEFAULTS["physics"])
+        self.assertEqual(fisica.selected(f.CFG), profile["physics"])
+        self.assertEqual(f.CFG["presets"]["custom:A"], profile)
+
     def test_ajustes_antigos_e_validacao(self):
         old = dict(f.CFG, precision=True, cycle_limit=17)
         del old["physics"], old["use_physics"]
         f.SETTINGS.write_text(json.dumps(old))
         hud.load_settings(f)
         self.assertEqual(f.CFG["cycle_limit"], 17)
-        self.assertFalse(fisica.selected(f.CFG))
+        self.assertTrue(fisica.valid(fisica.selected(f.CFG)))
+        self.assertEqual(fisica.selected(f.CFG), f.DEFAULTS["physics"])
         for bad in (None, True, [], dict(self.model, left=-1), dict(self.model, delay=float("nan"))):
             with self.assertRaises(ValueError):
                 hud.validate(dict(f.CFG, physics=bad), f.DEFAULTS)

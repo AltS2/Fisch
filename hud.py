@@ -315,6 +315,9 @@ def load_settings(engine):
         if "theme" not in saved and saved.get("amoled") is True:
             saved["theme"] = "amoled"
         values = {key: saved.get(key, default) for key, default in engine.DEFAULTS.items()}
+        # Versões anteriores salvavam {} enquanto não havia medição global.
+        if saved.get("physics", {}) == {}:
+            values["physics"] = engine.DEFAULTS["physics"].copy()
         validate(values, engine.DEFAULTS)
         engine.CFG.update(values)
         set_language(values["language"])
@@ -541,6 +544,7 @@ class Settings(W.QDialog):
             super().reject()
 
     def populate(self, values):
+        self.physics = values["physics"].copy()
         for key, field in self.fields.items():
             value = values[key]
             if key in OPTIONS:
@@ -563,7 +567,7 @@ class Settings(W.QDialog):
                 self.fields["cast_mode"].setCurrentIndex(1)
 
     def save(self):
-        values = self.engine.CFG.copy()
+        values = dict(self.engine.CFG, physics=self.physics.copy())
         try:
             for key, field in self.fields.items():
                 if key in OPTIONS:

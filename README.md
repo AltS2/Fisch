@@ -45,6 +45,10 @@ Confira as regras do jogo antes de usar automação. O uso pode resultar em pena
 
 Durante o recolhimento, o macro usa cliques curtos para centralizar o peixe e ajusta a frenagem conforme a velocidade relativa. O modo Geral e os perfis com contornos acompanham as bordas da barra e o marcador separadamente, mesmo quando a largura muda.
 
+A partir da v2026.12.17.3, Linux e Windows usam a mesma física de referência desde a primeira pesca. O modelo foi medido em 1920 px de largura com atraso de 55 ms. O macro ajusta as distâncias à resolução. O atraso real pode variar entre equipamentos.
+
+Ao atualizar, a física padrão entra quando não existe medição global ou o campo estava vazio. Uma calibração global existente, as medições próprias dos perfis e a opção de desativar a física são preservadas. Novos perfis herdam o padrão. **Ajustes → Restaurar padrões → Salvar** recupera a referência e os demais ajustes de fábrica sem apagar as medições individuais.
+
 A calibração da física é opcional. Clique em **Calibrar física · F7**, volte ao jogo com a vara equipada e pressione **F7**. O macro lança a vara se necessário e alterna o rastreamento com pulsos de medição. A barra pode se afastar do peixe e você pode perder a captura. Use **Opções de física…** para comparar varas sem substituir a calibração salva. Perfis personalizados podem usar a física padrão ou ter sua própria calibração.
 
 Os últimos 20 recolhimentos ficam em `auditoria/` com posições e comandos do mouse. As medições de física ficam em `calibracoes/` com recortes da tela. Mantenha o jogo em foco durante a calibração e preserve essas pastas ao atualizar se quiser manter o histórico.
