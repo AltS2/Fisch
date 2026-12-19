@@ -218,6 +218,33 @@ def mask_alert(strip):
             & (r-g >= 26) & (r-g <= 84) & (np.abs(g-b) <= 15))
 
 
+def wishkeeper_bar(band, fish, gap):
+    """Separe o vermelho permanente da Santa’s Wishkeeper do trilho rosado."""
+    h, w = band.shape[:2]
+    mid = h // 2
+    r, g, b = band[mid, ::3].astype(np.int16).T
+    if np.count_nonzero((r-g >= 85) & (g <= 80) & (b <= 95)) < 5:
+        return None
+    # A faixa pode inclinar durante a animação. Meça o miolo e confirme
+    # o degradê vertical em várias colunas, sem depender das setas ou do halo.
+    r, g, b = band[::2].astype(np.int16).transpose(2, 0, 1)
+    red = (r >= 94) & (r-g >= 85) & (g <= 80) & (b <= 95) & (np.abs(g-b) < 42)
+    cols = np.flatnonzero(red.mean(axis=0) >= .35)
+    if len(cols) < max(16, h//2):
+        return None
+    split = len(r)//2
+    upper = np.where(red[:split], r[:split], 0).max(0)
+    lower = np.where(red[split:], r[split:], 255).min(0)
+    evidence = (upper >= 195) & (lower <= 185) & (upper-lower >= 32)
+    runs = bar_runs(cols, max(gap, h//3), fish)
+    for left, right in sorted(runs, key=lambda pair: pair[0]-pair[1]):
+        width = right-left+1
+        if max(16, h//2) <= width <= .92*w and evidence[left:right+1].mean() >= .4:
+            return dict(bar_l=left, bar_r=right, bar_c=(left+right)/2, fish_x=fish,
+                        wishkeeper=True)
+    return None
+
+
 def alert_bar(band, fish, gap):
     # A linha vertical ultrapassa a barra. Exija preenchimento no meio
     # e contraste com o cenário acima e abaixo para não seguir o fundo.
@@ -283,7 +310,8 @@ def detect_colored(img, color_mask, preset=None, *, alert=False, recovery=None):
         strip = frame[top + pad:bottom + 1 - pad]
         gap = max(CFG["bar_gap_px"], right - left + 5)
         if alert:
-            result = alert_bar(frame[top:bottom+1], fish, gap)
+            band = frame[top:bottom+1]
+            result = wishkeeper_bar(band, fish, gap) or alert_bar(band, fish, gap)
             if result is not None:
                 return result
         if color_mask is None:
@@ -318,8 +346,10 @@ def detect(img, *, tracking=False):
     if CFG["rod"] in ("merlin", "general"):
         # Preserve a leitura rápida das barras clássicas e da Merlin.
         result = detect_merlin(img)
-        if result is not None or CFG["rod"] == "merlin":
+        if result is not None:
             return result
+        if CFG["rod"] == "merlin":
+            return skins.geometry(img)
         result = skins.detect(img)
         if result is not None:
             return result
@@ -327,7 +357,10 @@ def detect(img, *, tracking=False):
         result = detect_colored(img, None, alert=True)
         if result is not None:
             return result
-    return detect_normal(img, tracking=tracking)
+    normal = detect_normal(img, tracking=tracking)
+    if CFG["rod"] == "normal" and not (normal and normal["fish_x"] is not None):
+        return skins.geometry(img) or normal
+    return normal
 
 
 def detect_normal(img, *, tracking=False):

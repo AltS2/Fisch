@@ -12,7 +12,7 @@ import time
 import urllib.request
 import zipfile
 
-VERSION = "2026.12.18.2"
+VERSION = "2026.12.19.1"
 API = "https://api.github.com/repos/AltS2/Fisch/releases/latest"
 BASE = "https://github.com/AltS2/Fisch/releases/download/"
 WINDOWS = sys.platform == "win32"
@@ -20,7 +20,7 @@ PORTABLE = WINDOWS and getattr(sys, "frozen", False)
 ASSET = ("Fisch.exe" if PORTABLE else
          "Fisch-Windows-fonte.zip" if WINDOWS else "Fisch-Linux-KDE-Wayland.zip")
 FILES = ("ajuda.py", "fisica.py", "hotbar.py", "idioma.py", "lancamento.py",
-         "skins.py", "simulador.py", "hud.py", "fisch.svg", "fisch.py", "atualizacao.py")
+         "skins.py", "simulador.py", "simulador_visual.py", "hud.py", "fisch.svg", "fisch.py", "atualizacao.py")
 if WINDOWS and not PORTABLE:
     FILES += ("win32io.py", "padrao.json")
 

@@ -143,9 +143,95 @@ def _metallic(rgb, dy):
     return None
 
 
+def geometry(img, expected=None, half=None):
+    """Leia seis bordas verticais coerentes, mesmo sem diferença de altura no trilho."""
+    h, w = img.shape[:2]
+    if h < 32 or w < 80:
+        return None
+    # Compare canais separadamente. Duas cores podem ter o mesmo brilho.
+    step = max(2, h//25)
+    rgb = img[::step].astype(np.int16)
+    contrast = _contrast(rgb[:, 1:] - rgb[:, :-1])
+    # Fundo liso permite detectar até contrastes fracos sem seguir texturas.
+    threshold = 4 if np.count_nonzero(contrast >= 4) < w else 12
+    if threshold == 12 and np.count_nonzero(contrast >= 12) > contrast.size//10:
+        # Estime o ruído entre colunas sem deixar os contornos mais fortes
+        # dominarem a amostra. Em texturas complexas, use o detector completo.
+        sample = contrast[:, ::7].ravel()
+        index = int(len(sample)*.98)
+        threshold = max(12, int(np.partition(sample, index)[index])*5//4+1)
+        if threshold > 80:
+            return None
+    edges = contrast >= threshold
+    support = edges.sum(0)
+    xs = np.flatnonzero(support >= max(5, 17//step))
+    if not 5 <= len(xs) <= 36:
+        return None
+    ys = edges[:, xs]
+    top = ys.argmax(0)
+    bottom = len(rgb)-1-ys[::-1].argmax(0)
+    spans = bottom-top+1
+    # Recuse cenas com ruído, molduras de tela e vários marcadores concorrentes.
+    valid = (support[xs] >= .8*spans) & (spans*step < h*.92)
+    if valid.sum() < 5:
+        return None
+    points = [(int(xs[i])+1, int(top[i]), int(bottom[i])) for i in np.flatnonzero(valid)]
+    points.sort(key=lambda p:p[1]-p[2])
+    a, b = sorted(points[:2])
+    if not (3 <= b[0]-a[0] <= min(w*.045, (a[2]-a[1])*step*.48)
+            and abs(a[1]-b[1]) <= 1 and abs(a[2]-b[2]) <= 1):
+        return None
+    fish = (a[0]+b[0]-1)/2
+    height = a[2]-a[1]+1
+    # O marcador atravessa a barra e se projeta nos dois lados.
+    aligned = sorted((x,t,u) for x,t,u in points[2:]
+                     if t > a[1] and u < a[2] and abs(t+u-a[1]-a[2]) <= 2
+                     and u-t+1 >= max(5, height*.37))
+    if len(aligned) not in (3, 4):
+        return None
+    start, end = aligned[0][0], aligned[-1][0]
+    if end-start < w*.55 or not start < fish < end:
+        return None
+    if len(aligned) == 4:
+        (_, t0, u0), (left, t, u), (right, v, z), (_, t1, u1) = aligned
+        if (abs(t-v) > 1 or abs(u-z) > 1 or abs(t0-t1) > 1 or abs(u0-u1) > 1
+                or t > t0+1 or u < u0-1 or right-left < max(14, w*.017)):
+            return None
+        # As duas partes visíveis do trilho precisam ter aparência compatível.
+        row = (a[1]+a[2])//2*step
+        if np.max(np.abs(img[row, start+2].astype(int)-img[row, end-3])) > 36:
+            return None
+    else:
+        # Peixe sobre uma ponta. Só complete com a largura recente e a
+        # previsão de centro, nunca a partir de uma única linha isolada.
+        if expected is None:
+            return None
+        edge = aligned[1][0]
+        width = round(half*2)+1
+        left = edge if edge < expected else edge-width
+        right = left+width
+        if abs((left+right-1)/2-expected) > 5 or min(abs(fish-left),abs(fish-right)) > 16:
+            # A largura também pode mudar durante o cruzamento. Exija
+            # simetria com a ponta visível dentro da área coberta pela linha.
+            hidden = round(2*expected+1-edge)
+            if not a[0]-2 <= hidden <= b[0]+2 or abs(hidden-edge) < 14:
+                return None
+            left, right = sorted((edge, hidden))
+        if left < start or right > end:
+            return None
+    return dict(bar_l=left, bar_r=right-1, bar_c=(left+right-1)/2, fish_x=fish,
+                geometry=True, source="partial" if len(aligned)==3 else "geometry")
+
+
 def detect(img):
     if img.shape[0] < 20 or img.shape[1] < 50:
         return None
+    # Uma captura totalmente uniforme não contém marcador nem barra.
+    if not np.any(img[::4, 1:] != img[::4, :-1]):
+        return None
+    simple = geometry(img)
+    if simple:
+        return simple
     rgb = img.astype(np.int16)
     dy = _contrast(rgb[2:] - rgb[:-2])
     metallic = _metallic(rgb, dy)
@@ -254,6 +340,8 @@ class Tracker:
     def __init__(self, model=None, screen=1920, shapes=True):
         self.shapes = shapes
         self.color_lock = False
+        self.geometric = False
+        self.marker = None
         self.alert_until = -1.
         self.last = None
         self.speed = 0.
@@ -335,7 +423,9 @@ class Tracker:
             accel = max(self.model["left"], self.model["right"])*self.scale if self.model else 5000
             tolerance = 6 + 350*dt + .5*accel*dt*dt
         direct = False
-        if self.shapes:
+        if active and self.geometric:
+            d = geometry(image, expected if now-self.confirmed <= .15 else None, self.half)
+        if self.shapes and d is None:
             frame = self._features(image)
             if active:
                 reach = 22 + 2400*dt
@@ -344,7 +434,7 @@ class Tracker:
                     direct = bool(d and abs(d["bar_c"]-expected)<=tolerance)
                     if not direct:
                         d = None
-            if active and not direct:
+            if active and not direct and self.marker is not None:
                 marker = self._match(frame, self.marker, self.fish-reach, self.fish+reach, self.fish)
                 if marker is not None:
                     d = self._locate(frame, now, expected, tolerance, marker)
@@ -356,7 +446,7 @@ class Tracker:
                               and abs(colored["fish_x"]-d["fish_x"]) <= 4)
                 if direct:
                     d = colored
-        if active and recover and not (d and d.get("alert")):
+        if active and recover and not (d and (d.get("geometry") or d.get("alert") or d.get("wishkeeper"))):
             # A memória pode confundir a borda com o marcador ao cruzá-lo.
             if (d is None or d["fish_x"] is None or d.get("source") == "partial"
                     or abs(d["bar_c"]-expected) > tolerance
@@ -366,6 +456,15 @@ class Tracker:
             return d
         if active and abs(d["bar_c"]-expected) > tolerance:
             return None
+        self.geometric = bool(d.get("geometry"))
+        if self.geometric:
+            if self.shapes and d["source"] != "partial" and (not active or self.marker is None):
+                # Aprenda também as bordas, para cruzamentos ou contornos incompletos.
+                if active:
+                    frame = self._features(image)
+                d.pop("source")
+            self.color_lock = False
+            direct = True
         # O contorno do peixe pode imitar uma ponta. Preserve a largura
         # somente se a ponta oposta confirmar o centro previsto.
         if active and self.shapes and not direct and d.get("source") != "partial":
@@ -382,7 +481,8 @@ class Tracker:
         if "source" not in d:
             # Redetectar a barra não deve trocar um marcador ainda visível
             # por uma decoração distante. Sem correspondência, aceite a virada.
-            if not direct and active and self.shapes and marker is None and abs(d["fish_x"]-self.fish) > reach:
+            if (not direct and active and self.shapes and self.marker is not None
+                    and marker is None and abs(d["fish_x"]-self.fish) > reach):
                 # O preenchimento ao redor da linha também pode ter mudado.
                 marker = self._match(frame, self.marker[2:-2], self.fish-reach, self.fish+reach, self.fish)
             if not direct and marker is not None and abs(d["fish_x"]-marker) > reach:
@@ -397,8 +497,8 @@ class Tracker:
                 self.outlines = [(k, frame[l-k-1:l-k+2].copy(), frame[r+k-1:r+k+2].copy())
                                  for k in (9, 6) if l > k and r+k+1 < len(frame)]
                 self.marker = frame[f-7:f+8].copy()
-            self.color_lock = direct
-            d = dict(d, source="detector")
+            self.color_lock = direct and not self.geometric
+            d = dict(d, source="geometry" if self.geometric else "detector")
         if not active:
             self.alert_until = -1.
         if d.get("alert"):

@@ -108,6 +108,16 @@ Ao atualizar, a física padrão entra quando não existe medição global ou o c
 - O ajuste ignora o trecho inicial imóvel e janelas com grandes saltos ou falhas, inclusive na largura bruta. Calcula velocidades em intervalos de 100 ms para reduzir o efeito do arredondamento em pixels, ou 65 ms quando há menos de 2 segundos de movimento. Compara atrasos de 0 a 150 ms e reserva o trecho final para validação. Exige variação nos comandos e movimentos nos dois sentidos, com R² de pelo menos 0,55 na aceleração reservada. O indicador mede a qualidade do ajuste, não a taxa de captura de peixes.
 - `fisica.advance` simula o deslocamento sob comando constante depois do atraso. `fisica.braking` estima a distância até inverter o movimento. Com a física ativada e antecipação positiva, os dois controles projetam o efeito dos comandos recentes durante o atraso medido e estimam quando frear pela velocidade relativa. O tempo de frenagem usado após o atraso fica entre 60% e 150% da antecipação base. Os pulsos compensam a diferença de força entre os sentidos. O modelo é aproximado e usa a largura da tela de referência para reescalar distâncias.
 
+## Detecção por geometria
+
+Use **Geral** para uma vara desconhecida. Normal e Merlin também tentam a leitura geométrica quando a leitura habitual falha. Em **Personalizado**, mantenha a detecção por contornos ligada para permitir outras paletas ou desligue-a para exigir as cores do preset. Os perfis e as calibrações salvos continuam disponíveis.
+
+O leitor procura as duas extremidades do trilho, as pontas da barra e as duas laterais do marcador vertical. Compara os canais RGB separadamente, inclusive quando as cores têm brilho médio igual. Depois de confirmar a geometria, mede o quadro seguinte diretamente por essas bordas. Se uma ponta ficar oculta, pode reconstruí-la por até 150 ms com o marcador visível, uma ponta confirmada e o movimento previsto. Na perda de evidência, volta aos detectores do modo escolhido. Contraste insuficiente, oclusão completa e elementos decorativos sobrepostos ainda podem impedir uma leitura.
+
+Execute `python3 -B simulador_visual.py --seed 19 --rod general` para testar 3.200 quadros sintéticos sem capturar a tela ou enviar comandos. Aceita também `normal`, `merlin` e `custom:A`. O teste varia cores, transparência, degradê e dimensões, com física simulada. `lost` conta pares ausentes e `wrong` conta erros acima de 5 px em pelo menos um centro. `inside_pct` mede a permanência sobre o peixe e `centered_px` mede a distância média entre os centros. Os tempos incluem somente a leitura visual.
+
+Para a **Santa’s Wishkeeper**, use **Geral**. A detecção verifica o degradê vermelho da barra antes de considerar o trilho rosado como alerta. A linha vertical do peixe continua obrigatória. Normal, Merlin e perfis com detecção por forma também reconhecem essa barra. Perfis de cor estrita mantêm a paleta escolhida.
+
 ## Como diagnosticar uma nova skin
 
 A entrada de `detect` é um recorte NumPy RGB de altura × largura × 3. As regiões são frações da tela na ordem x, y, largura, altura. As posições devolvidas são pixels relativos ao recorte. O resultado pode ser `None`, ou um dicionário com extremos inclusivos `bar_l` e `bar_r`, centro `bar_c` e marcador `fish_x`. O marcador pode estar ausente mesmo quando há barra.

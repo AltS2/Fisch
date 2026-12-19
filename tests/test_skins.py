@@ -314,6 +314,33 @@ class Alerta(unittest.TestCase):
                         self.assertAlmostEqual(d["bar_c"], left+136.5, delta=2)
                         self.assertAlmostEqual(d["fish_x"], target, delta=2)
 
+    def test_wishkeeper_degrade_antes_do_alerta(self):
+        fisch.CFG["presets"] = {"custom:A": dict(shapes=True, rgb=[240]*3, end=None, tol=5)}
+        for rod in ("general", "normal", "merlin", "custom:A"):
+            fisch.CFG["rod"] = rod
+            read = fisch.reel_reader(fisch.PrecisionController())
+            for i, fish in enumerate((378, 540, 690, 220, 115, 378)):
+                img = self.frame(width=0, fish=None)
+                img[39:67, 44:100] = (87, 42, 40)
+                img[32:74, 200:556] = np.linspace((240, 63, 80), (155, 18, 49), 42)[:, None]
+                img[25:54, 362:393] = 230
+                img[26:80, fish-4:fish+4] = (67, 75, 91)
+                with self.subTest(rod=rod, fish=fish):
+                    d = read(img, .012*i)
+                    self.assertAlmostEqual(d["bar_c"], 377.5, delta=2)
+                    self.assertAlmostEqual(d["fish_x"], fish-.5, delta=1)
+                    self.assertFalse(d.get("alert"))
+                    self.assertTrue(fisch.detect(img[:, :, ::-1]).get("wishkeeper"))
+
+    def test_wishkeeper_nao_confunde_fundo_ou_vermelho_uniforme(self):
+        img = self.frame(width=0, fish=None)
+        img[32:74, 200:556] = (205, 31, 41)
+        self.assertIsNone(fisch.wishkeeper_bar(img[26:80], 378, 12))
+        img[32:74, 200:556] = np.linspace((240, 63, 80), (155, 18, 49), 42)[:, None]
+        self.assertIsNone(fisch.detect_merlin(img))
+        img[26:80, 374:382] = (67, 75, 91)
+        self.assertIsNone(fisch.detect_preset(img, dict(rgb=[240]*3, end=None, tol=5)))
+
     def test_alerta_estreito_e_canais_invertidos(self):
         for width in (26, 48, 274):
             img = self.frame(width=width)
