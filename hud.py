@@ -73,7 +73,7 @@ GROUPS = {
         "start_delay": "Espera ao iniciar pelo botão (s)",
         "reel_end_grace": "Confirmar fim da pesca sem barra (s)",
         "after_catch_wait": "Pausa extra antes do lançamento (s)",
-        "max_fails": "Falhas seguidas antes de pausar",
+        "max_fails": "Limite de falhas seguidas",
     },
 }
 # Uma tecla simples, com o mesmo identificador no evdev e no Win32.
@@ -1238,6 +1238,7 @@ class Window(W.QMainWindow):
         self.stop = threading.Event()
         self.navigate = threading.Event()
         self.busy = self.closing = False
+        self.resume_pending = False
         self.updating = self.restart_requested = False
         self.pending_update = None
         self.catch_pending = None
@@ -1249,6 +1250,8 @@ class Window(W.QMainWindow):
         self.displayed_second = -1
         self.session_cycles = 0
         self.devices = []
+        self.last_toggle_event = None
+        self.next_keys_check = 0.
         self.resize(615, 535)
         body = W.QWidget()
         self.setCentralWidget(body)
@@ -1371,7 +1374,7 @@ class Window(W.QMainWindow):
         self.refresh_keys()
         self.timer = C.QTimer(self)
         self.timer.timeout.connect(self.poll)
-        self.timer.start(25)
+        self.timer.start(10)
 
     def refresh_text(self):
         self.setWindowTitle(tr("Fisch • Assistente de pesca"))
@@ -1606,7 +1609,7 @@ class Window(W.QMainWindow):
             except OSError:
                 continue
         self.physics_caption()
-        if not self.devices:
+        if not self.devices and not self.next_keys_check:
             self.write(tr("Teclado indisponível para atalhos. Use os botões."))
 
     def configure_items(self):
@@ -1662,6 +1665,12 @@ class Window(W.QMainWindow):
                 self.catch_pending.capture_area()
             return
         if self.busy:
+            if self.stop.is_set() and not self.closing and not self.calibration:
+                # Um segundo F8 durante a liberação do mouse não pode abrir
+                # duas sessões nem ser descartado pela sessão anterior.
+                self.resume_pending = not self.resume_pending
+                self.state.setText(tr("Preparando" if self.resume_pending else "Pausando…"))
+                return
             self.request_stop()
             self.state.setText(tr("Pausando…"))
             return
@@ -1714,9 +1723,15 @@ class Window(W.QMainWindow):
             self.engine.report("done", monotonic())
 
     def poll(self):
+        self.process_messages()
+        if self.closing:
+            return
         if self.busy and self.isActiveWindow() and not self.isMinimized() and not self.stop.is_set():
             self.request_stop()
             self.write(tr("Pausa automática ao voltar à janela do Fisch."))
+        if not self.devices and not self.busy and monotonic() >= self.next_keys_check:
+            self.next_keys_check = monotonic() + 2.
+            self.refresh_keys()
         for device in self.devices.copy():
             try:
                 for event in device.read():
@@ -1732,6 +1747,12 @@ class Window(W.QMainWindow):
                             self.write(tr("{} recebido. Iniciando calibração.").format(self.physics_key))
                             threading.Thread(target=self.worker, args=(0,), daemon=True).start()
                         elif event.code == self.codes[0]:
+                            # Um mesmo teclado pode expor o evento em dois nós.
+                            stamp = event.timestamp() if hasattr(event, "timestamp") else monotonic()
+                            last = self.last_toggle_event
+                            if last and last[0] is not device and abs(stamp-last[1]) < .06:
+                                continue
+                            self.last_toggle_event = (device, stamp)
                             self.toggle()
             except BlockingIOError:
                 pass
@@ -1742,7 +1763,7 @@ class Window(W.QMainWindow):
                     self.physics_available = False
                     self.physics_caption()
                     self.request_stop()
-                    self.write(tr("Teclado desconectado. Reabra o programa para reconectar."))
+                    self.write(tr("Teclado desconectado. Aguardando reconexão."))
         self.process_messages()
         if self.active_since is not None:
             self.refresh_stats()
@@ -1790,6 +1811,11 @@ class Window(W.QMainWindow):
                 self.physics_options.setEnabled(True)
                 self.calibration = None
                 self.write(tr("Pausado."))
+                if self.resume_pending:
+                    self.resume_pending = False
+                    if self.devices and not self.isActiveWindow() and not W.QApplication.activeModalWidget():
+                        self.begin(False)
+                        return
                 if self.isMinimized():
                     self.showNormal()
 
@@ -1820,10 +1846,12 @@ def launch(engine):
         W.QMessageBox.information(None, "Fisch", tr("O programa já está aberto."))
         return
     window = Window(engine)
+    engine.warmup()
     window.show()
     try:
         app.exec()
     finally:
+        engine.cooldown()
         lock.unlock()
     if window.restart_requested:
         try:

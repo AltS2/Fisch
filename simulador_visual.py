@@ -27,6 +27,50 @@ def scene(center, fish, width, height, marker_width, palette, alpha, gradient):
     return frame
 
 
+def rgb_scene(i, kind, rng):
+    """RGB sólido, arco-íris, pouco contraste e fundo ondulado, a 90 Hz."""
+    x = 403+round(44*np.sin(i*.034))
+    width = 2*round(95+74*np.sin(i*.27))
+    left = x-width//2
+    fish = round(x+120*np.sin(.12*i))
+    if i and i % 11 == 0:
+        fish = left
+    image = np.full((106, 806, 3), [80, 95, 104], float)
+    image[37:69, 14:792] = 116
+    phase = .28*i+np.arange(width)[:, None]*(6.28/width if kind else 0)+np.arange(3)*2.094
+    image[37:69, left:left+width] = 116+(13 if kind == 2 else 98)*np.sin(phase)
+    if kind == 3:
+        image = .8*image+.2*(np.sin(np.arange(806)[:, None]*.08)*105+115)
+    image[26:80, fish-5:fish+5] = [20, 44, 76]
+    if kind >= 2:
+        image += rng.integers(-5, 6, image.shape, dtype=np.int16)
+    return image.astype(np.uint8), x-.5, width, fish-.5
+
+
+def run_rgb(seed=51, frames=360, rod="general"):
+    presets = {"custom:A": dict(rgb=[240]*3, tol=8, end=None, shapes=True)}
+    results = {}
+    with patch.object(fisch, "CFG", dict(fisch.DEFAULTS, rod=rod, presets=presets)):
+        for kind, name in enumerate(("solid", "rainbow", "faint", "texture")):
+            rng = np.random.default_rng(seed)
+            read = fisch.reel_reader(fisch.PrecisionController())
+            times, errors = [], []
+            for i in range(frames):
+                img, center, width, fish = rgb_scene(i, kind, rng)
+                start = time.perf_counter_ns()
+                d = read(img, i/90)
+                times.append((time.perf_counter_ns()-start)/1e6)
+                if d and d["fish_x"] is not None:
+                    errors.append((abs(d["bar_c"]-center), abs(d["fish_x"]-fish),
+                                   abs(d["bar_r"]-d["bar_l"]+1-width)))
+            results[name] = dict(frames=frames, lost=frames-len(errors),
+                                 wrong=sum(max(e[:2]) > 5 for e in errors),
+                                 max_error=np.max(errors, axis=0).tolist() if errors else None,
+                                 median_ms=round(float(np.median(times)), 3),
+                                 p95_ms=round(float(np.percentile(times, 95)), 3))
+    return results
+
+
 def run(seed=19, reels=32, frames=100, rod="general"):
     rng = np.random.default_rng(seed)
     model = fisch.DEFAULTS["physics"]
@@ -89,5 +133,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seed", type=int, default=19)
     parser.add_argument("--rod", default="general", choices=["general", "normal", "merlin", "custom:A"])
+    parser.add_argument("--rgb", action="store_true", help="Trocar cor e largura em cada quadro")
     args = parser.parse_args()
-    print(json.dumps(run(seed=args.seed, rod=args.rod), indent=2))
+    print(json.dumps((run_rgb if args.rgb else run)(seed=args.seed, rod=args.rod), indent=2))

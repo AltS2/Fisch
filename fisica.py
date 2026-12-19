@@ -407,7 +407,12 @@ class Predictive:
         m = self.live
         left, right = m["left"], m["right"]
         narrow = min(1.0, 55 / max(10.0, width))
-        length = self.lead * (1.05 - 0.10 * narrow) + 0.105 * min(
+        # Em alta velocidade, avalie a frenagem mais à frente. Reduza
+        # o horizonte extra durante inversões sucessivas do marcador.
+        extra = 0.105
+        if abs(offset) > 60*self.scale:
+            extra = 0.16 if self.previous is not None and self.previous < self.zigzag_until else 0.21
+        length = self.lead * (1.05 - 0.10 * narrow) + extra * min(
             1.0, max(0.0, abs(self.fish.v) - 150) / 70
         )
         block = (length - dt) * 0.5

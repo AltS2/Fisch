@@ -90,7 +90,7 @@ CFG = dict(
     reel_timeout=90,
 
     after_catch_wait=0.1,   # espera depois de pegar o peixe
-    max_fails=5,            # falhas seguidas antes da pausa de segurança
+    max_fails=5,            # reinicia a captura no infinito ou pausa no modo limitado
     screen_offset=(0, 0),   # offset do monitor no espaco global do KWin
 )
 
@@ -219,7 +219,7 @@ def mask_alert(strip):
 
 
 def wishkeeper_bar(band, fish, gap):
-    """Separe o vermelho permanente da Santa’s Wishkeeper do trilho rosado."""
+    """Separe a barra vermelha da Wishmas e da Wishkeeper do trilho e do cenário."""
     h, w = band.shape[:2]
     mid = h // 2
     r, g, b = band[mid, ::3].astype(np.int16).T
@@ -229,17 +229,39 @@ def wishkeeper_bar(band, fish, gap):
     # o degradê vertical em várias colunas, sem depender das setas ou do halo.
     r, g, b = band[::2].astype(np.int16).transpose(2, 0, 1)
     red = (r >= 94) & (r-g >= 85) & (g <= 80) & (b <= 95) & (np.abs(g-b) < 42)
-    cols = np.flatnonzero(red.mean(axis=0) >= .35)
+    # O efeito alaranjado também colore as margens do trilho. Delimite a
+    # barra pelo vermelho escuro do miolo, não pelos reflexos das margens.
+    core = red & (g < 54) & (r < 220)
+    quarter = len(r)//4
+    cols = np.flatnonzero(core[quarter:-quarter].mean(axis=0) >= .20)
     if len(cols) < max(16, h//2):
         return None
     split = len(r)//2
     upper = np.where(red[:split], r[:split], 0).max(0)
     lower = np.where(red[split:], r[split:], 255).min(0)
-    evidence = (upper >= 195) & (lower <= 185) & (upper-lower >= 32)
+    evidence = (upper >= 165) & (lower <= 195) & (upper-lower >= 32)
+    # Considere a inclinação do degradê dentro do trilho, e não apenas
+    # o contraste com o fundo que aparece acima e abaixo dele.
+    inner = r[quarter:split].mean(0) - r[split:-quarter].mean(0)
+    evidence &= (inner > 12) | (red.mean(0) >= .65)
+    # Descarte pontos isolados do cenário, preservando o relevo das pontas.
+    evidence &= np.convolve(evidence.astype(np.int16), [1, 1, 1, 1, 1], "same") >= 3
     runs = bar_runs(cols, max(gap, h//3), fish)
     for left, right in sorted(runs, key=lambda pair: pair[0]-pair[1]):
+        anchors = np.flatnonzero(evidence[left:right+1]) + left
+        if len(anchors) < max(10, h//5):
+            continue
+        # Preserve as pontas arredondadas, sem incluir o cenário contíguo.
+        margin_l, margin_r = int(anchors[0])-left, right-int(anchors[-1])
+        # A própria linha do peixe interrompe o degradê ao cruzar uma ponta.
+        limit_l = h*.45 if left <= fish <= anchors[0] else h//4
+        limit_r = h*.45 if anchors[-1] <= fish <= right else h//4
+        if margin_l > limit_l:
+            left = int(anchors[0])-min(margin_r, h//6)
+        if margin_r > limit_r:
+            right = int(anchors[-1])+min(margin_l, h//6)
         width = right-left+1
-        if max(16, h//2) <= width <= .92*w and evidence[left:right+1].mean() >= .4:
+        if max(16, h//2) <= width <= .92*w and len(anchors) >= .4*width:
             return dict(bar_l=left, bar_r=right, bar_c=(left+right)/2, fish_x=fish,
                         wishkeeper=True)
     return None
@@ -331,7 +353,7 @@ def detect_colored(img, color_mask, preset=None, *, alert=False, recovery=None):
 def detect_preset(img, preset):
     # Um perfil antigo permanece estritamente por cor até o usuário optar pelas skins.
     if preset.get("shapes"):
-        result = detect_colored(img, None, preset, alert=True) or skins.detect(img)
+        result = skins.styled(img) or detect_colored(img, None, preset, alert=True) or skins.detect(img)
         if result is not None:
             return result
     return detect_colored(img, lambda strip: mask_preset(strip, preset), preset)
@@ -343,6 +365,9 @@ def detect(img, *, tracking=False):
     if CFG["rod"].startswith("custom:"):
         preset = CFG["presets"][CFG["rod"]]
         return detect_preset(img, preset)
+    special = skins.styled(img)
+    if special:
+        return special
     if CFG["rod"] in ("merlin", "general"):
         # Preserve a leitura rápida das barras clássicas e da Merlin.
         result = detect_merlin(img)
@@ -596,11 +621,27 @@ class Screen:
         import dbus
 
         self.dbus = dbus
-        bus = dbus.SessionBus(private=True)
-        obj = bus.get_object("org.kde.KWin", "/org/kde/KWin/ScreenShot2")
-        self.iface = dbus.Interface(obj, "org.kde.KWin.ScreenShot2")
-        img = self.grab_screen()
-        self.h, self.w = img.shape[:2]
+        self.bus = None
+        try:
+            self.bus = dbus.SessionBus(private=True)
+            obj = self.bus.get_object("org.kde.KWin", "/org/kde/KWin/ScreenShot2")
+            self.iface = dbus.Interface(obj, "org.kde.KWin.ScreenShot2")
+            img = self.grab_screen()
+            self.h, self.w = img.shape[:2]
+        except dbus.exceptions.DBusException as exc:
+            self.close()
+            raise CaptureError(str(exc)) from exc
+        except Exception:
+            self.close()
+            raise
+
+    def close(self):
+        if self.bus is not None:
+            try:
+                self.bus.close()
+            except self.dbus.exceptions.DBusException:
+                pass  # A conexão privada pode já ter sido encerrada pelo KWin.
+            self.bus = None
 
     def _grab(self, method, *args):
         dbus = self.dbus
@@ -667,32 +708,76 @@ class Screen:
 # =====================================================================
 # Input virtual (uinput)
 # =====================================================================
+# Só a HUD prepara os dispositivos antecipadamente. O compositor ainda
+# recebe o intervalo de reconhecimento, sem enviar teclas nem cliques.
+_input_pool = _prepared = None
+
+
+def prepare_input():
+    global _prepared
+    if _input_pool is not None and _prepared is None:
+        _prepared = _input_pool.submit(Input)
+
+
+def session_input():
+    global _prepared
+    pending, _prepared = _prepared, None
+    return pending.result() if pending is not None else Input()
+
+
+def warmup():
+    from concurrent.futures import ThreadPoolExecutor
+    global _input_pool
+    _input_pool = ThreadPoolExecutor(max_workers=1)
+    prepare_input()
+
+
+def cooldown():
+    global _input_pool, _prepared
+    if _input_pool is not None:
+        _input_pool.shutdown(wait=True)
+        _input_pool = None
+    if _prepared is not None:
+        pending, _prepared = _prepared, None
+        if pending.exception() is None:
+            pending.result().close()
+
+
 class Input:
     def __init__(self):
-        from evdev import UInput, ecodes as e
+        from evdev import UInput, UInputError, ecodes as e
 
         self.e = e
         # teclado "completo" pra ser reconhecido como teclado de verdade pelo sistema
-        self.kb = UInput({e.EV_KEY: list(range(1, 249))}, name="fisch-kb")
-        self.ms = UInput(
-            {e.EV_KEY: [e.BTN_LEFT], e.EV_REL: [e.REL_X, e.REL_Y]}, name="fisch-mouse"
-        )
+        try:
+            self.kb = UInput({e.EV_KEY: list(range(1, 249))}, name="fisch-kb")
+            try:
+                self.ms = UInput(
+                    {e.EV_KEY: [e.BTN_LEFT], e.EV_REL: [e.REL_X, e.REL_Y]}, name="fisch-mouse"
+                )
+            except Exception:
+                self.kb.close()
+                raise
+        except UInputError as exc:
+            raise OSError(str(exc)) from exc
         self.holding = False
         time.sleep(1.0)  # deixa o compositor reconhecer os dispositivos
 
     def hold(self, down):
         if down == self.holding:
             return
-        self.holding = down
         self.ms.write(self.e.EV_KEY, self.e.BTN_LEFT, 1 if down else 0)
         self.ms.syn()
+        self.holding = down
 
     def tap(self, key, delay=0.02):
         self.kb.write(self.e.EV_KEY, key, 1)
-        self.kb.syn()
-        time.sleep(delay)
-        self.kb.write(self.e.EV_KEY, key, 0)
-        self.kb.syn()
+        try:
+            self.kb.syn()
+            time.sleep(delay)
+        finally:
+            self.kb.write(self.e.EV_KEY, key, 0)
+            self.kb.syn()
 
     def close(self):
         try:
@@ -861,13 +946,15 @@ def confirm_reel(scr, stop, first, *, tracking=False, observe=None):
     return not stop.is_set()
 
 
-def shake(inp, scr, stop, unconfirmed=False, *, observe=None, quick=False):
+def shake(inp, scr, stop, unconfirmed=False, *, observe=None, quick=False, budget=None):
     phase(tr("Verificando lançamento") if unconfirmed else "Shake")
     start = time.monotonic() + CFG["shake_start_delay"]
     next_press = start
     sent = 0
     until_reel = CFG["shake_mode"] == "until_reel"
     deadline = start + CFG["shake_timeout"] if until_reel else None
+    if budget is not None and until_reel:
+        deadline = min(deadline, start + budget)
     if unconfirmed:
         cutoff = start + (.30 if quick else 2.5)
         deadline = min(deadline, cutoff) if until_reel else cutoff
@@ -1023,7 +1110,7 @@ def reel(inp, scr, stop):
                                                   down=inputs[-1][1] if inputs else False))
                 grace = CFG["reel_end_grace"]
                 if d is not None:
-                    grace = max(grace, .65)
+                    grace = max(grace, .4)
                 if now - last_seen >= grace:
                     status = "ended" if position is not None else "unconfirmed"
                     return position is not None
@@ -1032,10 +1119,10 @@ def reel(inp, scr, stop):
                 current = (d["fish_x"], d["bar_l"], d["bar_r"])
                 if position is None or any(abs(a - b) >= 2 for a, b in zip(current, position)):
                     position, last_motion = current, now
-                elif now - last_motion >= 8:
+                elif now - last_motion >= 4:
                     status = "frozen"
-                    log(tr("Peixe e barra imóveis por 8 s."))
-                    return False
+                    log(tr("Peixe e barra imóveis por 4 s."))
+                    return None
                 width = d["bar_r"] - d["bar_l"] + 1
                 if adaptive:
                     command = ctl.step(d["bar_c"], d["fish_x"], width, now,
@@ -1284,22 +1371,34 @@ def use_items(inp, stop, schedule):
 
 def session(stop, navigate):
     schedule = hotbar.Schedule(hotbar.selected(CFG), time.monotonic())
-    scr = Screen()
-    log(f"KWin • {scr.w} × {scr.h}")
-    inp = Input()
+    scr = None
+    inp = None
     fails = 0
     completed = 0
+    recent_shakes = deque(maxlen=4)
     limit = None if CFG["infinite"] else CFG["cycle_limit"]
     try:
         if stop.is_set():
             return
-        if schedule.config["immediate"]:
-            use_items(inp, stop, schedule)
-            if stop.is_set():
-                return
+        check_items = schedule.config["immediate"]
+        frozen_reel = False
         while not stop.is_set():
             retry_started = None
+            shake_elapsed = None
             try:
+                if inp is None:
+                    inp = session_input()
+                    if stop.is_set():
+                        return
+                inp.hold(False)
+                if scr is None:
+                    scr = Screen()
+                    log(f"KWin • {scr.w} × {scr.h}")
+                if check_items:
+                    check_items = False
+                    use_items(inp, stop, schedule)
+                    if stop.is_set():
+                        return
                 # Após uma falha, confira se a pesca apareceu tarde ou ainda
                 # está em curso antes de enviar outro clique de lançamento.
                 active = None
@@ -1310,6 +1409,15 @@ def session(stop, navigate):
                 resumed = confirm_reel(scr, stop, active, tracking=CFG["precision"])
                 if stop.is_set():
                     return
+                if resumed and frozen_reel:
+                    # Não retome indefinidamente a mesma imagem congelada.
+                    if stop.wait(.12):
+                        return
+                    check = detect(scr.grab_region(capture_region()), tracking=CFG["precision"])
+                    resumed = bool(check and check["fish_x"] is not None and any(
+                        abs(check[k]-active[k]) >= 2 for k in ("bar_l", "bar_r", "fish_x")))
+                    if stop.is_set():
+                        return
                 if resumed:
                     log(tr("Minigame encontrado. Retomando sem lançar."))
                     ready = True
@@ -1322,32 +1430,70 @@ def session(stop, navigate):
                     quick = result is CAST_NO_RISE and completed > 0 and not fails
                     if quick:
                         retry_started = time.monotonic()
+                    # Após pescas rápidas, um lançamento ignorado não deve
+                    # bloquear pelo tempo inteiro do Shake. Dê mais tempo
+                    # na repetição para não encurtar toda isca demorada.
+                    budget = None
+                    if limit is None and CFG["shake_mode"] == "until_reel":
+                        if recent_shakes:
+                            typical = max(recent_shakes)
+                            budget = max(2.5, 2 * typical + .5)
+                            if fails:
+                                budget = max(budget, 5. if fails == 1 else 8.)
+                        elif CFG["cast_mode"] == "time":
+                            budget = 8.
+                        # Uma isca excepcionalmente lenta ainda recebe uma
+                        # tentativa com o prazo integral configurado.
+                        if fails and fails % 3 == 0:
+                            budget = None
+                    shake_start = time.monotonic()
                     ready = shake(inp, scr, stop, result in (CAST_NO_RISE, CAST_UNCONFIRMED),
-                                  quick=quick)
+                                  quick=quick, budget=budget)
                     if ready:
+                        shake_elapsed = time.monotonic() - shake_start
                         retry_started = None
                 if stop.is_set():
                     return
                 finished = ready and reel(inp, scr, stop)
-            except CaptureError as exc:
+                frozen_reel = finished is None
+            except (CaptureError, OSError) as exc:
                 # Nunca repetir cliques da hotbar em caso de erro de captura.
-                inp.hold(False)
-                log(tr("Falha na captura: {}").format(exc))
+                if inp is not None:
+                    try:
+                        inp.hold(False)
+                    except OSError as release_error:
+                        log(str(release_error))
+                if isinstance(exc, OSError) and inp is not None:
+                    try:
+                        inp.close()
+                    except OSError:
+                        pass
+                    inp = None
+                if scr is not None:
+                    scr.close()
+                    scr = None
+                log(tr("Falha na captura: {}").format(exc) if isinstance(exc, CaptureError) else str(exc))
                 finished = False
             if stop.is_set():
                 return
             if not finished:
                 fails += 1
-                if fails >= CFG["max_fails"]:
+                if limit is not None and fails >= CFG["max_fails"]:
                     log(tr("Limite de falhas. Confira a área e a navegação do Roblox."))
                     return
-                phase(tr("Recuperando pesca • falha {}/{}").format(fails, CFG["max_fails"]))
-                delay = min(.45 * fails, 2.)
+                count = (fails-1) % CFG["max_fails"] + 1
+                phase(tr("Recuperando pesca • falha {}/{}").format(count, CFG["max_fails"]))
+                if count == CFG["max_fails"] and scr is not None:
+                    scr.close()
+                    scr = None
+                delay = min(.15 * fails, .75) if limit is None else min(.45 * fails, 2.)
                 if retry_started is not None:
                     delay = max(0., delay - (time.monotonic() - retry_started))
                 if stop.wait(delay):
                     return
                 continue
+            if shake_elapsed is not None:
+                recent_shakes.append(shake_elapsed)
             fails = 0
             phase(tr("Fim do ciclo"))
             completed += 1
@@ -1357,9 +1503,16 @@ def session(stop, navigate):
                 return
             if stop.wait(CFG["after_catch_wait"]):
                 return
-            use_items(inp, stop, schedule)
+            # Processe a hotbar dentro da proteção de erros do próximo ciclo.
+            check_items = True
     finally:
-        inp.close()
+        if scr is not None:
+            scr.close()
+        if inp is not None:
+            try:
+                inp.close()
+            finally:
+                prepare_input()
 
 
 # Ferramentas

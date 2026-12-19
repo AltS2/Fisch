@@ -332,6 +332,26 @@ class Alerta(unittest.TestCase):
                     self.assertFalse(d.get("alert"))
                     self.assertTrue(fisch.detect(img[:, :, ::-1]).get("wishkeeper"))
 
+    def test_wishmas_em_cenario_alaranjado(self):
+        # O reflexo cobre quase toda a largura. A decoração no meio da
+        # barra não deve substituir as pontas quando o peixe atravessa.
+        for bg in ((212, 74, 60), (165, 35, 24), (230, 93, 81)):
+            read = fisch.reel_reader(fisch.PrecisionController())
+            for i, fish in enumerate((314, 205, 525, 100, 337)):
+                left = 46 + 2*i
+                img = np.full((106, 796, 3), bg, np.uint8)
+                img[56:84, 47:731] = (53, 20, 20)
+                img[50:91, left:left+343] = np.linspace(
+                    (239, 63, 80), (153, 17, 49), 41)[:, None]
+                img[31:74, left+150:left+190] = 230
+                img[43:96, fish-4:fish+4] = (67, 75, 91)
+                with self.subTest(bg=bg, fish=fish):
+                    d = read(img, i/90)
+                    self.assertTrue(d.get("wishkeeper"))
+                    self.assertAlmostEqual(d["bar_c"], left+171, delta=2)
+                    self.assertAlmostEqual(d["fish_x"], fish-.5, delta=1)
+                    self.assertAlmostEqual(d["bar_r"]-d["bar_l"]+1, 343, delta=4)
+
     def test_wishkeeper_nao_confunde_fundo_ou_vermelho_uniforme(self):
         img = self.frame(width=0, fish=None)
         img[32:74, 200:556] = (205, 31, 41)

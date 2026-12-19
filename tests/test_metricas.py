@@ -30,6 +30,50 @@ class Metricas(unittest.TestCase):
         fisch.report("started", self.now)
         self.window.poll()
 
+    def test_retomada_pendente_aguarda_fim_da_sessao(self):
+        from unittest.mock import Mock
+        w = self.window
+        w.busy = True
+        w.stop.clear()
+        with patch.object(w, "devices", [Mock()]), patch.object(w, "isActiveWindow", return_value=False), \
+                patch.object(w, "begin") as begin:
+            w.toggle()
+            self.assertTrue(w.stop.is_set())
+            w.toggle()
+            begin.assert_not_called()
+            fisch.report("done", self.now)
+            w.process_messages()
+            begin.assert_called_once_with(False)
+
+    def test_um_f8_em_dois_dispositivos(self):
+        from unittest.mock import Mock
+        w = self.window
+        event = Mock(type=1, value=1, code=w.codes[0])
+        event.timestamp.return_value = 42.
+        devices = [Mock(), Mock()]
+        for d in devices:
+            d.read.return_value = [event]
+        with patch.object(w, "devices", devices), patch.object(w, "toggle") as toggle:
+            w.poll()
+            toggle.assert_called_once_with()
+
+    def test_prepara_input_sem_enviar_comandos(self):
+        from unittest.mock import Mock
+        device = Mock()
+        with patch.object(fisch, "Input", return_value=device) as create:
+            fisch.warmup()
+            try:
+                self.assertIs(fisch._prepared.result(timeout=2.), device)
+                self.assertIs(fisch.session_input(), device)
+                create.assert_called_once()
+                device.hold.assert_not_called()
+                device.tap.assert_not_called()
+                fisch.prepare_input()
+            finally:
+                fisch.cooldown()
+            self.assertEqual(create.call_count, 2)
+            device.close.assert_called_once()
+
     def test_pausa_retomada_e_media(self):
         w = self.window
         self.assertEqual(w.elapsed.text(), "00:00:00")

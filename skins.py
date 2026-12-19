@@ -7,6 +7,149 @@ def _contrast(diff):
     return np.maximum(np.maximum(red, green), blue)
 
 
+def _segments(mask, gap=0):
+    xs = np.flatnonzero(mask)
+    if not len(xs):
+        return []
+    return [(int(group[0]), int(group[-1])+1)
+            for group in np.split(xs, np.flatnonzero(np.diff(xs) > gap+1)+1)]
+
+
+def _ruinous(img):
+    """Trilho escuro com duas linhas finas. Golpes podem cortar barra e peixe."""
+    h, w = img.shape[:2]
+    # Localize os dois filetes pela mudança vertical nas áreas descobertas.
+    red = img[:, ::5, 0]
+    lines = ((red[1:-1] > 24) & (red[1:-1] < 110)
+             & (red[:-2] < 23) & (red[2:] < 23))
+    ys = np.flatnonzero(lines.sum(1) > w*.092)+1
+    if len(ys) != 2 or not .022*w <= ys[1]-ys[0] <= .065*w:
+        return None
+    y = int(ys.sum()//2)
+    size = int(ys[1]-ys[0])
+    if y-size < 0 or y+size > h:
+        return None
+    r, g, b = img[y-size:y+size].transpose(2, 0, 1)
+    # Os fragmentos azul-acinzentados acima e abaixo da faixa continuam
+    # visíveis mesmo quando o golpe atravessa o centro da linha.
+    blue = (b > 65) & (b < 135) & (g > r) & (g < 129) & (b > g+6) & (b > r+12)
+    counts = blue.sum(0)
+    peak = counts.max()
+    if peak < size*.28:
+        return None
+    groups = _segments(counts >= max(4, peak*.22), size//3)
+    markers = [(l, rgt) for l, rgt in groups if size*.12 <= rgt-l <= size*.62]
+    if len(markers) != 1:
+        return None
+    a, z = markers[0]
+    inside = slice(size//2, size+size//2)
+    # O preenchimento pode mudar de branco para vermelho ou marrom.
+    fill = (r[inside] > 38) & ((r[inside] > g[inside]) | (r[inside] > 145)) & ~blue[inside]
+    runs = _segments(fill.sum(0) >= size*.45, round(size*.8))
+    wide = [(l, end) for l, end in runs if size < end-l < w*.85]
+    if len(wide) != 1:
+        return None
+    left, right = wide[0]
+    return _styled(left, right, (a+z-1)/2, "ruinous")
+
+
+def _styled(left, right, fish, style):
+    return dict(bar_l=left, bar_r=right-1, bar_c=(left+right-1)/2,
+                fish_x=fish, style=style, source="detector")
+
+
+def _spoon(img):
+    h, w = img.shape[:2]
+    r, g, b = img.transpose(2, 0, 1)
+    ice = ((r >= 187) & (r <= 210) & (g >= 209) & (g <= 231) & (b >= 235))
+    counts = ice.sum(0)
+    if counts.max() < w*.042:
+        return None
+    tips = _segments(counts > counts.max()*.8)
+    if len(tips) != 1:
+        return None
+    a, z = tips[0]
+    if not 3 <= z-a <= .025*w:
+        return None
+    fish = (a+z-1)/2
+    ys = np.flatnonzero(ice[:, int(fish)])
+    if not len(ys):
+        return None
+    # O cabo fino e a inscrição escura separam as partes claras. Una as
+    # partes pela faixa central e procure a ponta afilada junto ao eixo.
+    y = int(ys[-1]-round(w*.0385))
+    pad = round(w*.019)
+    if y < pad or y+pad >= h:
+        return None
+    strip = img[y-pad:y+pad]
+    light = (strip[:, :, 0] > 176) & (strip[:, :, 1] > 176) & (strip[:, :, 2] > 176)
+    # O texto branco se mistura com a ponta. Ache o trecho contínuo
+    # que interrompe o roxo do trilho, inclusive no interior da inscrição.
+    purple = (strip[:, :, 2].astype(np.int16)-strip[:, :, 1] > 42) & (strip[:, :, 1] < 145)
+    if np.count_nonzero(purple.sum(0) >= pad//2) < w*.08:
+        return None
+    runs = _segments(purple.sum(0) < pad//2, 4)
+    left, right = max(runs, key=lambda pair: pair[1]-pair[0], default=(0, 0))
+    if not .12*w < right-left < .9*w or light[:, left:right].mean() < .4:
+        return None
+    # O bojo arredondado e o bico triangular avançam além da seção
+    # central. Compense a projeção de cada forma pela altura da faixa.
+    left = max(0, left-pad//4)
+    right = min(w, right+pad)
+    return _styled(left, right, fish, "spoon")
+
+
+def _pastel(img):
+    h, w = img.shape[:2]
+    r, g, b = img[::2].transpose(2, 0, 1)
+    cyan = (r < 129) & (g > 210) & (b > 226)
+    violet = (r > 174) & (g < 166) & (b > 224)
+    tips = _segments((cyan.sum(0) >= 3) & (violet.sum(0) >= 3), 2)
+    if len(tips) != 1:
+        return None
+    a, z = tips[0]
+    if not 3 <= z-a <= w*.025:
+        return None
+    fish = (a+z-1)/2
+    x = int(fish)
+    top, bottom = np.flatnonzero(cyan[:, x]), np.flatnonzero(violet[:, x])
+    if not len(top) or not len(bottom) or not w*.02 <= bottom[-1]-top[0] <= w*.06:
+        return None
+    y = int(top[0]+bottom[-1])
+    pad = round(w*.014)
+    if y < pad or y+pad >= h:
+        return None
+    band = img[y-pad:y+pad, :, 2]
+    bright = (band > 227).sum(0) > pad*1.5
+    bright[max(0, a-4):z+4] = False
+    bars = [(l, end) for l, end in _segments(bright, z-a+9)
+            if .03*w < end-l < .9*w]
+    if len(bars) != 1 or (band[pad] > 180).sum() < w*.55:
+        return None
+    return _styled(*bars[0], fish, "pastel")
+
+
+def styled(img, style=None):
+    """Só prossiga com a assinatura visual completa de cada efeito."""
+    h, w = img.shape[:2]
+    if h < 40 or w < 120:
+        return None
+    if style:
+        return {"ruinous": _ruinous, "spoon": _spoon, "pastel": _pastel}[style](img)
+    sample = img[h//2, ::5]
+    if np.count_nonzero(sample[:, 0] < 22) > w*.07:
+        result = _ruinous(img)
+        if result:
+            return result
+    if np.count_nonzero(sample[:, 2] > 180) > w*.1:
+        result = _pastel(img)
+        if result:
+            return result
+    if np.count_nonzero(sample[:, 1] > 180) > w*.018:
+        return _spoon(img)
+    return None
+
+
 def _rails(strong):
     """Segmentos horizontais. Tolera a lacuna de uma linha ou de uma espada."""
     width = strong.shape[1]
@@ -143,11 +286,106 @@ def _metallic(rgb, dy):
     return None
 
 
+def _strip_geometry(img, expected):
+    """Localize trilho, linha e faixa pela variação média entre colunas."""
+    h, w = img.shape[:2]
+    # A média vertical reduz o ruído sem borrar pontas finas na horizontal.
+    # Só examine a altura inteira nas colunas com transição significativa.
+    mid = h//2
+    radius = min(12, h//9)
+    strip = img[mid-radius:mid+radius].sum(0, dtype=np.int32)
+    diff = np.abs(strip[1:]-strip[:-1])
+    contrast = np.maximum(np.maximum(diff[:, 0], diff[:, 1]), diff[:, 2])
+    n = 2*radius
+    noise = int(np.partition(contrast[::5], w//10)[w//10])
+    limit = max(5*n, 5*noise)
+    xs = np.flatnonzero(contrast >= limit)+1
+    if len(xs) > 16:
+        # Elimine o passo regular do degradê sem exigir que as duas
+        # pontas tenham a mesma cor ou transições em sentidos opostos.
+        local = np.maximum(contrast[np.maximum(0, xs-2)], contrast[np.minimum(xs, w-2)])
+        xs = xs[(contrast[xs-1] >= local+limit//2) | (contrast[xs-1] >= 32*n)]
+    if not 5 <= len(xs) <= 48:
+        return None
+    # Localize primeiro os traços altos. A cor pode mudar até dentro da faixa.
+    step = max(1, h//48)
+    samples = img[::step]
+    delta = _contrast(samples[:, xs].astype(np.int16)-samples[:, xs-1])
+    strong = delta >= max(5, min(18, (noise*10)//n+2))
+    top = strong.argmax(0)
+    bottom = len(samples)-1-strong[::-1].argmax(0)
+    span = bottom-top+1
+    valid = (span*step < .92*h) & (span*step >= 16) & (strong.sum(0) >= .78*span)
+    indices = np.flatnonzero(valid)
+    if len(indices) < 4:
+        return None
+    a, b = sorted(sorted(indices, key=span.__getitem__, reverse=True)[:2])
+    lo, hi = int(xs[a]), int(xs[b])
+    if not (3 <= hi-lo <= min(w*.045, span[a]*step*.48)
+            and abs(top[a]-top[b]) <= 1 and abs(bottom[a]-bottom[b]) <= 1):
+        return None
+    rails = [i for i in indices if top[i] > top[a] and bottom[i] < bottom[a]
+             and abs(top[i]+bottom[i]-top[a]-bottom[a]) <= 2 and span[i] >= span[a]*.37]
+    if len(rails) < 2:
+        return None
+    l, r = rails[0], rails[-1]
+    start, end = int(xs[l]), int(xs[r])
+    if (end-start < w*.55 or not start < lo < hi < end
+            or abs(top[l]-top[r]) > 1 or abs(bottom[l]-bottom[r]) > 1
+            or (max(abs(strip[start+1]-strip[end-2])) > 36*n
+                and np.dot(strip[start]-strip[start-1], strip[end]-strip[end-1]) >= 0)):
+        return None
+    # Em um arco-íris, os gradientes internos são repetidos. As primeiras
+    # descontinuidades após as extremidades do trilho delimitam o controle.
+    edges = xs[(xs > start) & (xs < end) & ((xs < lo) | (xs > hi))]
+    if not len(edges):
+        return None
+    left, right = int(edges[0]), int(edges[-1])
+    partial = False
+    if expected is not None:
+        # Se uma ponta sumiu, o primeiro gradiente interno não é uma borda.
+        for visible in (left, right):
+            hidden = round(2*expected+1-visible)
+            if (lo-2 <= hidden <= hi+2 and abs(hidden-visible) >= 14
+                    and (left == right or abs((left+right-1)/2-expected) > 3)):
+                left, right = sorted((min(hi, max(lo, hidden)), visible))
+                partial = True
+                break
+    # Uma segunda linha de contorno do próprio trilho não é a barra.
+    if not max(14, w*.017) <= right-left <= .92*(end-start):
+        return None
+    # Confirme que as pontas atravessam a altura do trilho. Uma seta,
+    # decoração curta ou textura isolada não deve arrastar o centro.
+    for x in (left, right):
+        if lo <= x <= hi:
+            continue
+        i = xs.searchsorted(x)
+        if not valid[i] or top[i] > top[l]+1 or bottom[i] < bottom[l]-1:
+            if contrast[x-1] > 40*n:
+                return None
+            # Contraste fraco: exija a mesma transição nas duas metades.
+            y = (int(top[l])+int(bottom[l])+1)*step//2
+            size = int(span[l])*step//2
+            sides = img[y-size:y+size, x-1:x+1].astype(np.int16)
+            if len(sides) != 2*size:
+                return None
+            outer = max(2, size//2)
+            jumps = sides[:, 1]-sides[:, 0]
+            jump = (jumps[:outer].mean(0), jumps[-outer:].mean(0))
+            if np.dot(*jump) < 36:
+                return None
+    return dict(bar_l=left, bar_r=right-1, bar_c=(left+right-1)/2,
+                fish_x=(lo+hi-1)/2, geometry=True, source="partial" if partial else "geometry")
+
+
 def geometry(img, expected=None, half=None):
     """Leia seis bordas verticais coerentes, mesmo sem diferença de altura no trilho."""
     h, w = img.shape[:2]
     if h < 32 or w < 80:
         return None
+    fast = _strip_geometry(img, expected)
+    if fast:
+        return fast
     # Compare canais separadamente. Duas cores podem ter o mesmo brilho.
     step = max(2, h//25)
     rgb = img[::step].astype(np.int16)
@@ -271,7 +509,7 @@ def recolored(band, left, right, expected, tolerance, half, partial):
     mid = band[h//4:h-h//4:3].astype(np.int16)
     # Uma mudança em qualquer canal conta, inclusive com brilho constante.
     edges = np.flatnonzero((_contrast(np.diff(mid, axis=1)) >= 18).mean(0) >= .75) + 1
-    edges = edges[(edges < left-4) | (edges > right+5)]
+    edges = edges[(edges < left) | (edges > right+1)]
     if not len(edges):
         return None
     fish = (left+right)/2
@@ -284,16 +522,20 @@ def recolored(band, left, right, expected, tolerance, half, partial):
     l, end = nearest(expected-half), nearest(expected+half+1)
     source = "edges"
     # Se a largura mudou de uma vez, busque um novo par em torno do
-    # centro previsto. As duas transições devem ter cores opostas.
+    # centro previsto. Num degradê, as duas pontas podem ter cores
+    # independentes. Confira também o fundo imediatamente externo.
     if (l is None or end is None or abs(end-l-(2*half+1)) > max(6, half*.35)
             or abs((l+end-1)/2-expected) > tolerance):
         if 2 <= len(edges) <= 32:
             delta = mid[:, edges].mean(0) - mid[:, edges-1].mean(0)
+            outer_l = mid[:, edges-1].mean(0)
+            outer_r = mid[:, edges].mean(0)
+            same_background = np.abs(outer_l[:, None]-outer_r).max(2) <= 15
             widths = edges[None, :] - edges[:, None]
             error = abs(edges[:, None] + (widths-1)/2 - expected)
             pairs = ((widths >= 10) & (widths <= w*.92)
                      & (error <= np.minimum(min(tolerance, 12), widths*.25))
-                     & ((delta @ delta.T) < 0))
+                     & (((delta @ delta.T) < 0) | same_background))
             if pairs.any():
                 cost = error + .01*abs(widths-(2*half+1))
                 i, j = np.unravel_index(np.where(pairs, cost, np.inf).argmin(), pairs.shape)
@@ -301,7 +543,7 @@ def recolored(band, left, right, expected, tolerance, half, partial):
                 source = "resize"
     # Em uma troca de tamanho, o marcador pode ocultar a nova ponta.
     # Só infira essa ponta se uma única borda refletida cair no marcador.
-    if partial and l is None and end is None and len(edges) <= 32:
+    if partial and (l is None or end is None) and len(edges) <= 32:
         mirrors = np.rint(2*expected+1-edges).astype(int)
         candidates = np.flatnonzero((mirrors >= left-4) & (mirrors <= right+5)
                                     & (abs(edges-mirrors) <= w*.92))
@@ -341,6 +583,7 @@ class Tracker:
         self.shapes = shapes
         self.color_lock = False
         self.geometric = False
+        self.style = None
         self.marker = None
         self.alert_until = -1.
         self.last = None
@@ -423,6 +666,8 @@ class Tracker:
             accel = max(self.model["left"], self.model["right"])*self.scale if self.model else 5000
             tolerance = 6 + 350*dt + .5*accel*dt*dt
         direct = False
+        if active and self.style:
+            d = styled(image, self.style)
         if active and self.geometric:
             d = geometry(image, expected if now-self.confirmed <= .15 else None, self.half)
         if self.shapes and d is None:
@@ -440,13 +685,15 @@ class Tracker:
                     d = self._locate(frame, now, expected, tolerance, marker)
         if d is None:
             d = detect(image)
-            if primary and d and d["fish_x"] is not None:
+            if primary and d and not d.get("style") and d["fish_x"] is not None:
                 colored = primary(image)
                 direct = bool(colored and abs(colored["bar_c"]-d["bar_c"]) <= 4
                               and abs(colored["fish_x"]-d["fish_x"]) <= 4)
                 if direct:
                     d = colored
-        if active and recover and not (d and (d.get("geometry") or d.get("alert") or d.get("wishkeeper"))):
+        if d and d.get("style"):
+            direct = True
+        elif active and recover and not (d and (d.get("geometry") or d.get("alert") or d.get("wishkeeper"))):
             # A memória pode confundir a borda com o marcador ao cruzá-lo.
             if (d is None or d["fish_x"] is None or d.get("source") == "partial"
                     or abs(d["bar_c"]-expected) > tolerance
@@ -454,8 +701,19 @@ class Tracker:
                 d = recover(image, expected, tolerance, self.half, now-self.confirmed <= .120) or d
         if d is None or d["fish_x"] is None:
             return d
+        if active and (d.get("wishkeeper") or d.get("style") in ("spoon", "pastel")) and now-self.confirmed <= .085:
+            # A linha e seu halo podem alargar ou encobrir uma ponta.
+            # Exija uma ponta oposta estável antes de descontar o halo.
+            side = 1 if d["fish_x"] > expected else -1
+            near, far = (d["bar_r"], d["bar_l"]) if side > 0 else (d["bar_l"], d["bar_r"])
+            center = far + side*self.half
+            if (abs(near-d["fish_x"]) <= 26 and 3 < abs(abs(near-far)-2*self.half) <= 26
+                    and abs(center-expected) < 4 and abs(center-expected) < abs(d["bar_c"]-expected)):
+                d = dict(d, bar_c=center, bar_l=int(center-self.half),
+                         bar_r=int(center+self.half), source="partial")
         if active and abs(d["bar_c"]-expected) > tolerance:
             return None
+        self.style = d.get("style")
         self.geometric = bool(d.get("geometry"))
         if self.geometric:
             if self.shapes and d["source"] != "partial" and (not active or self.marker is None):

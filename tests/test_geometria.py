@@ -74,3 +74,91 @@ class Geometria(unittest.TestCase):
     def test_cenario_gerado(self):
         result = visual.run(seed=304, reels=3, frames=50)
         self.assertLessEqual(result["wrong"]+result["lost"], 5)
+
+    def test_rgb_continuo_com_ruido_e_pontas_encobertas(self):
+        for rod in ("general", "merlin", "normal", "custom:A"):
+            for kind in range(4):
+                fisch.CFG["rod"] = rod
+                read = fisch.reel_reader(fisch.PrecisionController())
+                rng = np.random.default_rng(51)
+                for i in range(48):
+                    img, x, width, fish = visual.rgb_scene(i, kind, rng)
+                    with self.subTest(rod=rod, kind=kind, frame=i):
+                        d = read(img, i/90)
+                        self.assertIsNotNone(d)
+                        self.assertAlmostEqual(d["bar_c"], x, delta=3)
+                        self.assertAlmostEqual(d["fish_x"], fish, delta=1)
+                        self.assertAlmostEqual(d["bar_r"]-d["bar_l"]+1, width, delta=6)
+
+    def test_degrade_sem_trilho_com_pontas_de_cores_independentes(self):
+        read = fisch.reel_reader(fisch.PrecisionController())
+        for i in range(180):
+            x = 400+round(50*np.sin(.03*i))
+            width = 2*round(80+55*np.sin(.21*i))
+            fish = x+round(130*np.sin(.15*i))
+            img = np.full((96, 806, 3), 104, np.uint8)
+            phase = np.arange(width)[:, None]*4.5/width+np.arange(3)*2.094+.25*i
+            img[24:64, x-width//2:x+width//2] = 128+90*np.sin(phase) if i else 240
+            img[12:76, fish-4:fish+4] = fisch.CFG["fish_rgb"]
+            with self.subTest(frame=i):
+                d = read(img, i/90)
+                self.assertIsNotNone(d)
+                self.assertAlmostEqual(d["bar_c"], x-.5, delta=4)
+                self.assertAlmostEqual(d["fish_x"], fish-.5, delta=1)
+                self.assertAlmostEqual(d["bar_r"]-d["bar_l"]+1, width, delta=9)
+
+    def test_trilho_duplo_sem_controle_nao_e_barra(self):
+        img = self.frame(fish=403)
+        img[37:69, 15:791] = 92
+        img[27:79, 399:407] = self.palette[3]
+        self.assertIsNone(fisch.skins._strip_geometry(img, 402.5))
+
+class Efeitos(unittest.TestCase):
+    def setUp(self):
+        presets = {"custom:A": dict(rgb=[240]*3, tol=3, end=None, shapes=True)}
+        self.enterContext(patch.object(fisch, "CFG", dict(fisch.DEFAULTS, rod="general", presets=presets)))
+
+    def test_ruinous_muda_cor_encolhe_e_sofre_corte(self):
+        for rod in ("general", "normal", "merlin", "custom:A"):
+            fisch.CFG["rod"] = rod
+            read = fisch.reel_reader(fisch.PrecisionController())
+            for i, color in enumerate(((241,)*3, (239, 103, 99), (252, 0, 0), (74, 58, 45))):
+                img = np.zeros((106, 806, 3), np.uint8)
+                img[[28, 60], 14:792] = 60
+                x, half, fish = 400-5*i, 147-28*i, 405-35*i
+                img[24:64, x-half:x+half] = color
+                img[11:76, fish-5:fish+5] = (66, 74, 90)
+                img[39:49, 220:515] = 0
+                d = read(img, .06*i)
+                self.assertEqual(d["style"], "ruinous")
+                self.assertAlmostEqual(d["bar_c"], x-.5, delta=1)
+                self.assertAlmostEqual(d["fish_x"], fish-.5, delta=1)
+                self.assertEqual(d["bar_r"]-d["bar_l"]+1, 2*half)
+            img[:, fish-5:fish+5] = 0
+            self.assertIsNone(fisch.skins.styled(img))
+
+    def test_pastel_com_marcador_em_degrade(self):
+        img = np.zeros((106, 806, 3), np.uint8)
+        img[28:60, 14:792] = (170, 161, 205)
+        img[22:66, 270:508] = (186, 212, 251)
+        img[12:76, 570:578] = np.linspace((80, 238, 250), (202, 145, 248), 64)[:, None]
+        d = fisch.detect(img)
+        self.assertEqual((d["bar_l"], d["bar_r"], d["fish_x"]), (270, 507, 573.5))
+        fisch.CFG["rod"] = "custom:A"
+        fisch.CFG["presets"]["custom:A"]["shapes"] = False
+        self.assertIsNone(fisch.detect(img))
+
+    def test_colher_com_cabo_fino_e_inscricao(self):
+        img = np.zeros((106, 806, 3), np.uint8)
+        img[28:60, 14:792] = (92, 50, 130)
+        img[12:76, 200:320] = 230
+        img[29:59, 320:650] = 40
+        img[36:52, 320:650] = 235
+        img[36:52, 530:550] = 60
+        img[12:76, 400:408] = (198, 220, 246)
+        d = fisch.detect(img)
+        self.assertEqual(d["style"], "spoon")
+        self.assertAlmostEqual(d["bar_c"], 430, delta=2)
+        self.assertEqual(d["fish_x"], 403.5)
+        img[:, 400:408] = 0
+        self.assertIsNone(fisch.skins.styled(img))

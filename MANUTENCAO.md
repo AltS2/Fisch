@@ -25,6 +25,18 @@ O atalho abre `/usr/bin/python3 fisch.py` com o caminho completo do arquivo. O b
 | Itens, intervalos e limites | `hud.HotbarDialog` edita, `hotbar.Schedule` agenda e `fisch.use_items` envia os comandos |
 | Aparência, idioma e ajuda (?) | `hud.py` → `apply_theme`, `GROUPS`, `Settings`. Traduções em `idioma.py` e dicas bilíngues em `ajuda.TIPS` |
 
+## Início e recuperação de ciclos
+
+Com o jogo em foco, F8 inicia sem a contagem do botão **Iniciar**. Pressionar F8 durante a pesca pede pausa. Se outro F8 chegar enquanto a sessão anterior ainda libera os comandos, a HUD aguarda a finalização antes de retomar. Um terceiro toque cancela a retomada. F10 encerra. Mantenha o jogo em foco enquanto o macro estiver ativo.
+
+No modo **Infinito**, falhas temporárias de entrada e captura não encerram a sessão. A espera progressiva entre tentativas vai de 150 a 750 ms, descontando o tempo de uma verificação rápida. Ao atingir o limite de falhas, a captura é recriada. Com **limite de ciclos**, o motor ainda pausa ao atingir o limite de falhas. Após 4 s de imobilidade simultânea do marcador e da barra, o motor só retoma o mesmo reel se houver movimento. Antes de relançar após uma falha, ele verifica se o reel apareceu tarde.
+
+No Shake contínuo em modo Infinito, o motor usa até quatro pescas recentes para reconhecer um lançamento possivelmente ignorado. O primeiro prazo adaptado é o dobro da maior espera recente mais 0,5 s, com mínimo de 2,5 s, respeitando o limite configurado. No lançamento por tempo fixo, sem histórico, começa com até 8 s. As tentativas seguintes ganham mais tempo e a cada três falhas consecutivas há uma tentativa com o prazo configurado. Lançamentos incertos continuam com verificação curta. O modo de quantidade fixa de Enter mantém sua contagem.
+
+Ajuste **Pausa extra antes do lançamento (s)** para zero se quiser eliminar a espera adicional entre ciclos. O macro ainda confirma o desaparecimento da barra, libera o clique e usa os itens agendados. Uma leitura parcial sem marcador requer pelo menos 0,4 s de ausência. Os tempos configurados pelo usuário continuam válidos.
+
+No Linux, a HUD prepara os dispositivos virtuais em segundo plano ao abrir e após uma pausa. Se F8 chegar antes de o compositor reconhecê-los, o motor aguarda a preparação. A desconexão do último teclado ainda pede pausa. A HUD procura o teclado novamente a cada dois segundos enquanto estiver ociosa.
+
 ## Como uma sessão funciona
 
 1. A janela inicia uma tarefa em segundo plano. O motor envia eventos por `report`. A interface consome a fila na tarefa principal. Preserve essa separação ao adicionar mensagens ou métricas.
@@ -62,6 +74,8 @@ O modo `--auditoria` compara os dois controles separadamente com as posições d
 O JSON contém médias por cenário. `reaction_ms` mede o intervalo entre a inversão simulada e o primeiro comando observado no novo sentido, incluindo a idade simulada da imagem. A resposta visível no jogo inclui outros atrasos. `unrecovered` conta cenários que terminam sem uma leitura dentro da barra após uma lacuna. O simulador numérico recebe coordenadas e deve ser complementado com testes de imagem.
 
 ### Controladores anteriores
+
+Para a **Wishmas Rod** e a **Santa’s Wishkeeper**, use **Geral**. Em cenários alaranjados, o leitor mede o miolo vermelho da barra e verifica se o degradê ocupa várias colunas vizinhas para excluir reflexos e enfeites. A detecção verifica o degradê vermelho da barra antes de considerar o trilho rosado como alerta. A linha vertical do peixe continua obrigatória. Normal, Merlin e perfis com detecção por forma também reconhecem essa barra. Perfis de cor estrita mantêm a paleta escolhida.
 
 Normal, Merlin, Geral e Personalizado usam o mesmo controle de clique depois da detecção. Perto do centro, `_PulseControl.drive` alterna pressionar e soltar. Com o peixe e a barra parados, cada fase dura em torno de 20 ms, conforme o intervalo entre capturas. O controle usa o tempo decorrido para dosar os pulsos. A cada leitura, pode interromper a cadência para perseguir o peixe ou frear a barra. Quando a barra encolhe, a correção contínua entra mais perto do centro.
 
@@ -116,7 +130,14 @@ O leitor procura as duas extremidades do trilho, as pontas da barra e as duas la
 
 Execute `python3 -B simulador_visual.py --seed 19 --rod general` para testar 3.200 quadros sintéticos sem capturar a tela ou enviar comandos. Aceita também `normal`, `merlin` e `custom:A`. O teste varia cores, transparência, degradê e dimensões, com física simulada. `lost` conta pares ausentes e `wrong` conta erros acima de 5 px em pelo menos um centro. `inside_pct` mede a permanência sobre o peixe e `centered_px` mede a distância média entre os centros. Os tempos incluem somente a leitura visual.
 
-Para a **Santa’s Wishkeeper**, use **Geral**. A detecção verifica o degradê vermelho da barra antes de considerar o trilho rosado como alerta. A linha vertical do peixe continua obrigatória. Normal, Merlin e perfis com detecção por forma também reconhecem essa barra. Perfis de cor estrita mantêm a paleta escolhida.
+### Barras RGB em movimento
+
+No Geral, Normal, Merlin e nos perfis com contornos, a leitura geométrica compara médias verticais de cada canal e confere a altura das bordas candidatas. Isso reduz o efeito do ruído e separa o degradê interno das pontas. A largura é medida a cada imagem. Se o marcador cobrir uma ponta, a previsão do centro e a ponta visível permitem uma estimativa curta, registrada como `partial`. O limite de tempo impede que uma estimativa sustente o reel indefinidamente. Sem trilho visível, a recuperação durante a pesca também aceita pontas de cores independentes se o fundo logo fora delas for parecido. Os perfis estritos por cor continuam seguindo a paleta configurada.
+
+O controle preditivo amplia o horizonte de frenagem quando a distância prevista passa de 60 px na escala de 1920 e o peixe está rápido. Em zigue-zague a extensão é menor. O efeito depende da física da vara, do atraso e da velocidade do alvo.
+
+Acrescente `--rgb --seed 51` ao comando do simulador visual para testar quatro sequências de 360 imagens a 90 Hz simulados. A cor e a largura variam continuamente, com passagens do marcador pelas pontas, ruído e fundo ondulado. `max_error` informa os maiores erros em pixels no centro da barra, no peixe e na largura, nessa ordem. Esse ensaio mede a leitura de trajetórias conhecidas, sem simular decisões de clique. Use o ensaio padrão para avaliar o controle junto com a visão.
+
 
 ## Como diagnosticar uma nova skin
 
@@ -138,7 +159,7 @@ No modo Geral e em perfis com contornos, o rastreador guarda em memória pequena
 
 Durante um reel já identificado, Normal, Merlin, Geral e perfis com contornos podem recuperar uma barra que mudou de cor mesmo sem trilho visível. Para isso, `skins.recolored` precisa identificar as bordas pelo contraste em pelo menos um canal, perto da posição prevista, com a linha do peixe reconhecida pela cor configurada. A busca ignora o contorno imediato da linha e verifica o contraste acima e abaixo da faixa. Quando uma ponta fica atrás do marcador, esse método pode usar a largura confirmada por até 120 ms. Ele não inicia o reel nem altera os critérios do shake.
 
-Com a física ativa, os dois controles antecipam a frenagem pela velocidade relativa e ajustam os pulsos ao se aproximar do alvo. Quando a cor e a largura mudam juntas, o detector procura duas bordas com transições de cor opostas em torno do centro previsto. A auditoria registra `resize` para esse novo par. Se o peixe encobrir uma ponta, uma única borda compatível pode sustentar uma leitura `partial` por até 120 ms após a última confirmação. Essa recuperação exige um marcador visível e uma leitura recente. Perfis estritos por cor continuam limitados à paleta escolhida.
+Com a física ativa, os dois controles antecipam a frenagem pela velocidade relativa e ajustam os pulsos ao se aproximar do alvo. Quando a cor e a largura mudam juntas, o detector procura duas bordas em torno do centro previsto com transições de cor opostas ou fundos externos compatíveis. A auditoria registra `resize` para esse novo par. Se o peixe encobrir uma ponta, uma única borda compatível pode sustentar uma leitura `partial` por até 120 ms após a última confirmação. Essa recuperação exige um marcador visível e uma leitura recente. Perfis estritos por cor continuam limitados à paleta escolhida.
 
 A chave `source` da auditoria distingue a detecção completa (`detector`), o acompanhamento de duas bordas (`edges`) e uma reconstrução (`partial`). Para reconstruir é preciso ver o marcador junto à borda ausente e identificar a outra borda. O rastreador pode reutilizar a largura por até 300 ms desde a última confirmação dos contornos (450 ms em barras de até 40 px com uma borda e o marcador visíveis) e inferir uma redução abrupta por até 60 ms. A calibração exclui essas estimativas do ajuste da física. O controle também mantém o filtro de 85 ms para perdas parciais de largura nas leituras completas. O botão de teste com imagem única não exercita a memória temporal.
 
@@ -171,3 +192,9 @@ QT_QPA_PLATFORM=offscreen /usr/bin/python3 -B -m unittest discover -s tests -v
 Para diagnóstico opcional, `python3 fisch.py test /caminho/tela.png` usa o perfil salvo, recorta a tela inteira e sobrescreve `~/fisch_debug.png`. `watch` observa a tela ao vivo e informa o tempo de captura. `probe` inspeciona cores. `shot` e `burst` gravam capturas pessoais. `keytest` envia cinco Enters reais ao aplicativo em foco.
 
 Ao comparar desempenho, use os mesmos quadros, recortes e modos. Meça captura e detecção separadamente. Registre também erros de posição e falsos positivos. Testes estáticos não comprovam o tempo de reação no jogo.
+
+### Efeitos de vara e marcadores com degradê
+
+No Geral, Merlin, Normal e nos perfis com contornos, `skins.styled` verifica o conjunto de sinais da vara antes da leitura por cor. A Ruinous Oath usa os dois filetes do trilho escuro, as partes visíveis do marcador azul-acinzentado e o preenchimento branco, vermelho ou marrom. Na barra pastel, a linha passa de ciano para violeta. Na colher, a interrupção do trilho roxo delimita o corpo e o cabo mesmo quando há letras sobre a faixa. O detector estima as extremidades arredondada e triangular pela altura do trilho. Essas leituras dependem das cores e das formas visíveis.
+
+O rastreador confere novamente o efeito a cada imagem. Na barra pastel, na colher e na faixa vermelha com halo, ele pode reconstruir uma ponta encoberta a partir da largura confirmada nos últimos 85 ms se a ponta oposta acompanhar o movimento. A auditoria marca a estimativa como `partial`. Em testes com cortes entre pescas, crie um novo leitor em cada cena, como o motor faz no início de cada reel. Um salto de posição entre cenas pode ser descartado pelo filtro de movimento.

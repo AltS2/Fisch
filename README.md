@@ -4,7 +4,7 @@ Macro de pesca para Fisch no Roblox, com interface em português e inglês. Disp
 
 Em **Ajustes → Controle**, mantenha **Precisão máxima**, **Usar física calibrada** e **Controle preditivo (MPC)** ligados para usar a previsão de movimento em todas as varas. O Windows usa GDI clássico por padrão e oferece GDI paralelo e DXGI experimental.
 
-Para uma vara desconhecida ou a **Santa’s Wishkeeper**, use **Geral**. A leitura por geometria acompanha mudanças de cor e tamanho. Os presets de cor estrita continuam disponíveis. [Como testar o detector](MANUTENCAO.md#detecção-por-geometria).
+Para a Ruinous Oath, a Wishmas Rod, a Santa’s Wishkeeper e varas desconhecidas, use **Geral**. A leitura acompanha barras RGB, a barra pastel e a vara em forma de colher. A leitura por geometria acompanha mudanças de cor e tamanho. Os presets de cor estrita continuam disponíveis. [Como testar o detector](MANUTENCAO.md#detecção-por-geometria).
 
 ## Downloads e atualizações
 

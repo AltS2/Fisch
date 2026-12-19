@@ -59,8 +59,8 @@ TIPS = {
         "Pausa entre os Enters do Shake. Um número menor envia mais rápido. Aumente se o jogo estiver ignorando teclas.",
         "Pause between Enter presses during Shake. Smaller values press faster. Increase it if the game misses presses."),
     "shake_timeout": (
-        "Por quanto tempo insistir no Shake contínuo. Um lançamento incerto tem até 2,5 s de verificação. Sem subida após uma pesca, a primeira repetição é rápida.",
-        "How long to keep trying in continuous Shake mode. Unconfirmed casts get up to 2.5 s. If the meter never rises after a catch, the first retry is faster."),
+        "Limite do Shake contínuo. No modo infinito, a espera se adapta às últimas pescas e aumenta nas tentativas seguintes. Um lançamento incerto tem até 2,5 s de verificação.",
+        "Continuous Shake limit. Infinite mode adapts the wait to recent catches and extends it on retries. An uncertain cast gets up to 2.5 s for verification."),
     "shake_presses": (
         "Máximo de Enters no modo de quantidade fixa. Se o minigame começar antes, o envio para na hora.",
         "Maximum Enter presses in fixed count mode. Presses stop sooner if the minigame starts."),
@@ -146,8 +146,8 @@ TIPS = {
         "Pausa extra depois de confirmar o fim da pesca, antes de verificar os itens e lançar de novo. Use 0 para lançar assim que a pesca terminar e os itens pendentes forem usados.",
         "Extra pause after a catch ends, before checking items and casting again. Use 0 to cast as soon as the catch ends and any due items have been used."),
     "max_fails": (
-        "Quantas falhas seguidas de lançamento, leitura ou recolhimento fazem o macro pausar. Uma pesca concluída reinicia essa contagem.",
-        "How many consecutive cast, capture or reeling failures cause a pause. A completed catch resets this count."),
+        "No modo infinito, reinicia a captura após esse número de falhas seguidas. Com limite de ciclos, pausa.",
+        "After this many consecutive failures, restart capture in infinite mode or pause in limited mode."),
     "mark_cast": (
         "Abra uma captura e arraste sobre o interior da barra vertical. Para detectar por cor, selecione somente a região do alvo.",
         "Open a screenshot and drag over the inside of the vertical meter. For color detection, select only the target area."),

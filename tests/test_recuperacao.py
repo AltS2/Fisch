@@ -66,7 +66,76 @@ class Recuperacao(unittest.TestCase):
             report=lambda k, v: self.messages.append((k, v)),
             CFG=dict(deepcopy(f.DEFAULTS), precision=True, rod="general",
                      reel_timeout=600, loop_sleep=.04, shake_start_delay=.1,
-                     reel_end_grace=.3, max_fails=2)))
+                     reel_end_grace=.3, max_fails=2, infinite=False)))
+
+    def test_infinito_recupera_inicializacao_e_mil_ciclos(self):
+        g = self.game
+        f.CFG.update(infinite=True, max_fails=2, after_catch_wait=0.)
+        tries = 0
+
+        def screen():
+            nonlocal tries
+            tries += 1
+            if tries <= 4:
+                raise f.CaptureError("indisponível")
+            return g
+
+        attempts = 0
+
+        def cast(*args):
+            nonlocal attempts
+            attempts += 1
+            if 201 <= attempts <= 212:
+                raise OSError("entrada")
+            if attempts > 1012:
+                g.stopped = True
+                return False
+            return True
+
+        with patch.multiple(f, Screen=screen, cast=cast, shake=lambda *a, **kw: True,
+                            reel=lambda *a: True):
+            f.session(g, g)
+        self.assertEqual(self.messages.count(("cycle", 1)), 1000)
+        self.assertTrue(g.closed and g.stopped and not g.down)
+        self.assertLess(g.t, 12.)
+
+    def test_infinito_relanca_rapido_apos_tempo_fixo_ignorado(self):
+        g = self.game
+        f.CFG.update(infinite=True, cast_mode="time", cast_hold=.2,
+                     shake_timeout=30, after_catch_wait=0., nav_key_once=False)
+        starts = []
+
+        def cast(*args):
+            starts.append(g.t)
+            if len(starts) == 4:
+                g.stopped = True
+                return False
+            g.wait(.2)
+            return True
+
+        def frame(area):
+            age = g.t - starts[-1]
+            if len(starts) in (1, 3) and .8 < age < 1.4:
+                return g.fish
+            return g.empty
+
+        g.grab_region = frame
+        with patch.object(f, "cast", cast):
+            f.session(g, g)
+        self.assertEqual(self.messages.count(("cycle", 1)), 2)
+        self.assertLess(starts[1], 1.8)
+        self.assertLess(starts[2]-starts[1], 3.2)
+        self.assertFalse(g.down)
+
+    def test_infinito_imagem_congelada_nao_retoma_em_loop(self):
+        g = self.game
+        g.image = g.fish
+        f.CFG.update(infinite=True, max_fails=1)
+        with patch.object(f, "cast", side_effect=[True, False]) as cast:
+            f.session(g, g)
+        self.assertEqual(cast.call_count, 2)
+        self.assertLess(g.t, 5.)
+        self.assertNotIn(("cycle", 1), self.messages)
 
     def test_reel_direto_apos_lancar_nao_envia_teclas(self):
         g = self.game
