@@ -31,7 +31,11 @@ Com o jogo em foco, F8 inicia sem a contagem do botão **Iniciar**. Pressionar F
 
 No modo **Infinito**, falhas temporárias de entrada e captura não encerram a sessão. A espera progressiva entre tentativas vai de 150 a 750 ms, descontando o tempo de uma verificação rápida. Ao atingir o limite de falhas, a captura é recriada. Com **limite de ciclos**, o motor ainda pausa ao atingir o limite de falhas. Após 4 s de imobilidade simultânea do marcador e da barra, o motor só retoma o mesmo reel se houver movimento. Antes de relançar após uma falha, ele verifica se o reel apareceu tarde.
 
-No Shake contínuo em modo Infinito, o motor usa até quatro pescas recentes para reconhecer um lançamento possivelmente ignorado. O primeiro prazo adaptado é o dobro da maior espera recente mais 0,5 s, com mínimo de 2,5 s, respeitando o limite configurado. No lançamento por tempo fixo, sem histórico, começa com até 8 s. As tentativas seguintes ganham mais tempo e a cada três falhas consecutivas há uma tentativa com o prazo configurado. Lançamentos incertos continuam com verificação curta. O modo de quantidade fixa de Enter mantém sua contagem.
+No Shake contínuo em modo Infinito, o motor acompanha até quatro pescas concluídas. Em Tempo fixo, começa com até 8 s sem histórico. Depois usa 1,45 vezes a mediana das esperas recentes mais 0,15 s, com mínimo inicial de 1,25 s. Se o Reel não aparecer, confere a tela antes de relançar. A primeira repetição tenta segurar por pelo menos 0,40 s e as seguintes por 0,55 s, sem ultrapassar o limite de segurança ao prolongar o clique. A duração escolhida volta ao normal assim que o Reel é confirmado. Os ajustes do perfil permanecem intactos.
+
+Nos demais modos de lançamento, o prazo inicial continua sendo o dobro da maior espera recente mais 0,5 s, com mínimo de 2,5 s. Em todos os casos o prazo respeita o limite configurado e aumenta nas repetições. A cada três falhas consecutivas o motor volta a permitir o prazo inteiro. Lançamentos incertos mantêm a verificação curta. O modo de quantidade fixa de Enter mantém sua contagem.
+
+Uma faixa muito mais estreita que a barra anterior, deslocada do centro ou distante do peixe, pode ser um resto da animação. O motor filtra essas leituras breves no fim da pesca e procura movimento antes de aceitar uma faixa suspeita como outra pesca.
 
 Ajuste **Pausa extra antes do lançamento (s)** para zero se quiser eliminar a espera adicional entre ciclos. O macro ainda confirma o desaparecimento da barra, libera o clique e usa os itens agendados. Uma leitura parcial sem marcador requer pelo menos 0,4 s de ausência. Os tempos configurados pelo usuário continuam válidos.
 
@@ -198,3 +202,11 @@ Ao comparar desempenho, use os mesmos quadros, recortes e modos. Meça captura e
 No Geral, Merlin, Normal e nos perfis com contornos, `skins.styled` verifica o conjunto de sinais da vara antes da leitura por cor. A Ruinous Oath usa os dois filetes do trilho escuro, as partes visíveis do marcador azul-acinzentado e o preenchimento branco, vermelho ou marrom. Na barra pastel, a linha passa de ciano para violeta. Na colher, a interrupção do trilho roxo delimita o corpo e o cabo mesmo quando há letras sobre a faixa. O detector estima as extremidades arredondada e triangular pela altura do trilho. Essas leituras dependem das cores e das formas visíveis.
 
 O rastreador confere novamente o efeito a cada imagem. Na barra pastel, na colher e na faixa vermelha com halo, ele pode reconstruir uma ponta encoberta a partir da largura confirmada nos últimos 85 ms se a ponta oposta acompanhar o movimento. A auditoria marca a estimativa como `partial`. Em testes com cortes entre pescas, crie um novo leitor em cada cena, como o motor faz no início de cada reel. Um salto de posição entre cenas pode ser descartado pelo filtro de movimento.
+
+### Barra sem resposta durante o Reel
+
+Quando o controle pede para manter o botão pressionado e o peixe está distante nessa direção, o motor confere se a barra responde na imagem. Ele considera o atraso da física, compara dois intervalos de movimento e evita interferir quando a barra já está freando ou está no limite na direção pedida. Leituras parciais, lacunas e mudanças grandes de largura interrompem a medição.
+
+Se a barra parar ou continuar se afastando sem frear, o motor solta o botão por pelo menos 35 ms. A captura continua durante esse intervalo. Para pressionar de novo, o controle precisa continuar pedindo o clique com uma leitura completa e atual. Há um intervalo de segurança entre tentativas. Essa recuperação vale também para os perfis personalizados e para o sentido de clique invertido.
+
+Em `auditoria/`, o campo `recovery` registra `release` na soltura, `released` durante o intervalo e `retry` ao pressionar novamente. O campo `requested` indica a intenção do controle e `down` indica o comando enviado. Os registros não confirmam se o jogo recebeu o evento.

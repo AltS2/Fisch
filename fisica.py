@@ -39,6 +39,69 @@ def selected(cfg):
     return cfg["physics"]
 
 
+class HoldRecovery:
+    """Confira na imagem se um pressionamento sustentado fez efeito."""
+
+    def __init__(self, screen, model, hold_right):
+        self.direction = 1 if hold_right else -1
+        self.scale = screen / 1920
+        self.delay = model["delay"] if model else .08
+        self.pending = False
+        self.retry_at = self.cooldown = -math.inf
+        self.start = self.mid = None
+        self.last = -math.inf
+
+    def reset_samples(self):
+        self.start = self.mid = None
+
+    def update(self, now, down, bar, fish, width, region_width, confirmed=True):
+        # A soltura dura ao menos dois quadros a 60 Hz. Só volte a
+        # pressionar se o controle ainda pedir isso com uma leitura nova.
+        if not down:
+            self.pending = False
+            self.reset_samples()
+            return False, None
+        if self.pending:
+            if now < self.retry_at or not confirmed:
+                return False, "released"
+            self.pending = False
+            return True, "retry"
+
+        sign = self.direction
+        room = (region_width - bar if sign > 0 else bar) - width/2
+        distance = sign*(fish-bar)
+        if (not confirmed or now < self.cooldown or room <= region_width*.04
+                or distance < max(10*self.scale, min(width*.18, 36*self.scale))):
+            self.reset_samples()
+            return True, None
+
+        # Meça o movimento observado, sem usar a velocidade que o próprio
+        # modelo atribui ao comando. Descarte lacunas e mudanças de tamanho.
+        if (self.start is None or now-self.last > .085
+                or abs(width-self.start[2]) > max(5, width*.06)):
+            self.start = (now, bar, width)
+            self.mid = None
+        self.last = now
+        t, x, _ = self.start
+        if self.mid is None and now-t >= self.delay+.045:
+            self.mid = (now, bar)
+        if self.mid is None or now-self.mid[0] < .105:
+            return True, None
+        tm, xm = self.mid
+        self.reset_samples()
+        progress = sign*(bar-xm)
+        early = sign*(xm-x)/(tm-t)
+        late = progress/(now-tm)
+        # Uma barra ainda indo para o lado errado pode estar freando.
+        # Só intervenha quando parada ou se afastando sem desacelerar.
+        if progress > max(1, 1.5*self.scale) or late-early > 32*self.scale:
+            return True, None
+        self.pending = True
+        self.retry_at = now+.035
+        self.cooldown = now+.38
+        return False, "release"
+
+
 class BarTracker:
     """Reconstrói por pouco tempo uma só borda coberta pelo marcador e a seta."""
 

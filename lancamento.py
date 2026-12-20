@@ -6,6 +6,43 @@ from time import monotonic
 import numpy as np
 
 
+def fragment(reading, previous_width, region_width):
+    """Uma faixa muito menor e deslocada pode ser parte da animação final."""
+    width = reading["bar_r"] - reading["bar_l"] + 1
+    return (width < min(previous_width*.30, region_width*.085)
+            and (abs(reading["bar_c"] - region_width*.5) > region_width*.075
+                 or abs(reading["fish_x"] - reading["bar_c"]) > 2*width)
+            and not any(reading.get(key) for key in ("geometry", "style", "wishkeeper", "alert")))
+
+
+class ReelHistory:
+    """Histórico temporário de uma sessão, sem alterar os ajustes da vara."""
+    def __init__(self):
+        self.width = 0
+        self.shakes = deque(maxlen=4)
+
+    def budget(self, mode, fails):
+        # Uma tentativa periódica com o prazo inteiro acomoda iscas lentas.
+        if fails and fails % 3 == 0:
+            return None
+        if not self.shakes:
+            return 8. if mode == "time" else None
+        if mode == "time":
+            # Uma demora isolada não deve atrasar todos os próximos lançamentos.
+            typical = median(self.shakes)
+            floor = (1.25, 2., 3.)[min(fails, 2)]
+            return max(floor, 1.45*typical + .15)
+        floor = (2.5, 5., 8.)[min(fails, 2)]
+        return max(floor, 2*max(self.shakes) + .5)
+
+    def retry_hold(self, cfg, misses):
+        hold = cfg["cast_hold"]
+        if (self.shakes and misses and cfg["cast_mode"] == "time"
+                and cfg["infinite"] and cfg["shake_mode"] == "until_reel"):
+            return max(hold, min(cfg["cast_hold_max"], .4 if misses == 1 else .55))
+        return hold
+
+
 def locate(image, screen_height):
     """Localiza o topo verde e confirma as duas bordas e o preenchimento."""
     # O fundo pode ser tão escuro quanto a moldura. Partir do topo evita

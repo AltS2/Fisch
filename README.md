@@ -61,6 +61,10 @@ Os últimos 20 recolhimentos ficam em `auditoria/` com posições e comandos do 
 
 O modo Geral procura a barra e o marcador por cor e por contorno, inclusive em faixas com reflexo metálico. No editor de perfis, use **Testar imagem** para conferir a leitura, escolher cores na captura ou ajustar a tolerância do marcador. Perfis antigos mantêm a busca por cor até você ativar os contornos.
 
-Se o lançamento falhar, o macro verifica se o minigame apareceu com atraso antes de tentar novamente. A HUD mostra o tempo ativo e a média de ciclos por minuto. O contador registra o fim do minigame, mesmo quando o peixe escapa.
+Se a barra parar de responder durante o recolhimento, o macro verifica o movimento na tela e pode soltar e pressionar o botão de novo. Isso também vale para perfis personalizados.
+
+Se o lançamento falhar, o macro verifica se o minigame apareceu com atraso antes de tentar novamente. Em **Tempo fixo** com **Infinito** e **Shake contínuo**, as novas tentativas após uma pesca podem segurar o clique por mais tempo, dentro do limite de segurança. A duração salva no perfil continua igual. Veja [como o macro recupera o ciclo](MANUTENCAO.md#início-e-recuperação-de-ciclos).
+
+A HUD mostra o tempo ativo e a média de ciclos por minuto. O contador registra o fim do minigame, mesmo quando o peixe escapa.
 
 Para contribuir, consulte o [guia de manutenção e testes](MANUTENCAO.md).

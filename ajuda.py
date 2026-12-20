@@ -29,8 +29,8 @@ TIPS = {
         "Compensa o atraso do clique. Se a barra já estiver descendo quando o clique soltar, aumente aos poucos. 0.01 s adianta 10 ms.",
         "Compensates for click delay. If the meter is already falling at release, increase this a little. 0.01 s means 10 ms earlier."),
     "cast_hold": (
-        "Duração do clique no modo Tempo fixo. Na busca automática, é o limite sem subida da barra. No modo marcado, vale se não houver leitura.",
-        "How long to hold in Fixed time mode. Also limits the wait for a rise in Automatic mode or a reading in Marked bar mode."),
+        "Duração do clique no modo Tempo fixo. Com Infinito e Shake contínuo, uma repetição após falha pode segurar mais, até o limite de segurança. Na busca automática, é o limite sem subida da barra. No modo marcado, vale se não houver leitura.",
+        "How long to hold in Fixed time mode. With Infinite and continuous Shake, a retry after a miss may hold longer, up to the safety limit. Also limits the wait for a rise in Automatic mode or a reading in Marked bar mode."),
     "cast_hold_max": (
         "Tempo máximo para segurar o clique enquanto procura o alvo. Evita ficar preso se a barra sumir.",
         "Longest time to hold the click while looking for the target. This prevents a stuck click if the meter disappears."),

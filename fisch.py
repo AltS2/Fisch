@@ -818,7 +818,7 @@ CAST_UNCONFIRMED = object()
 CAST_NO_RISE = object()
 
 
-def cast(inp, scr, stop):
+def cast(inp, scr, stop, timed_hold=None):
     phase(tr("Lançamento"))
     mode = CFG["cast_mode"]
     region = CFG["cast_region"]
@@ -838,7 +838,7 @@ def cast(inp, scr, stop):
     inp.hold(True)
     try:
         if mode == "time":
-            stop.wait(CFG["cast_hold"])
+            stop.wait(CFG["cast_hold"] if timed_hold is None else timed_hold)
         else:
             reason = tr("limite de segurança")
             while not stop.is_set():
@@ -922,7 +922,7 @@ def preset_region(preset, general=False):
     return area
 
 
-def confirm_reel(scr, stop, first, *, tracking=False, observe=None):
+def confirm_reel(scr, stop, first, *, tracking=False, observe=None, history=None):
     """Confirme a abertura em pelo menos três capturas antes de sair do shake."""
     if not first or first["fish_x"] is None:
         return False
@@ -930,7 +930,11 @@ def confirm_reel(scr, stop, first, *, tracking=False, observe=None):
     width = first["bar_r"] - first["bar_l"] + 1
     distant = abs(first["fish_x"] - first["bar_c"]) > 2 * width
     previous = first
-    for _ in range(6 if distant else 2):
+    suspect = moved = False
+    checks = 6 if distant else 2
+    index = 0
+    while index < checks:
+        index += 1
         if stop.wait(.015):
             return False
         image = scr.grab_region(capture_region())
@@ -942,11 +946,29 @@ def confirm_reel(scr, stop, first, *, tracking=False, observe=None):
         # A barra tem inércia mesmo quando o peixe salta para longe.
         if abs(current["bar_c"] - previous["bar_c"]) > image.shape[1] * .15:
             return False
+        if history is not None and history.width:
+            # Depois da captura, pequenos reflexos podem sobreviver a
+            # várias imagens. Exija movimento coerente antes de clicar.
+            if index == 1:
+                suspect = lancamento.fragment(first, history.width, image.shape[1])
+                if suspect:
+                    checks = 6
+            if suspect:
+                if not lancamento.fragment(current, history.width, image.shape[1]):
+                    return False
+                delta = abs(current["bar_c"]-first["bar_c"])
+                if delta > image.shape[1]*.08:
+                    return False
+                moved |= delta >= 3 or abs(current["fish_x"]-first["fish_x"]) >= 3
         previous = current
-    return not stop.is_set()
+    if stop.is_set() or (suspect and not moved):
+        return False
+    if history is not None:
+        history.width = width
+    return True
 
 
-def shake(inp, scr, stop, unconfirmed=False, *, observe=None, quick=False, budget=None):
+def shake(inp, scr, stop, unconfirmed=False, *, observe=None, quick=False, budget=None, history=None):
     phase(tr("Verificando lançamento") if unconfirmed else "Shake")
     start = time.monotonic() + CFG["shake_start_delay"]
     next_press = start
@@ -968,7 +990,7 @@ def shake(inp, scr, stop, unconfirmed=False, *, observe=None, quick=False, budge
             d = detect(image, tracking=observe is not None)
             if observe:
                 observe("shake", image, d)
-            if confirm_reel(scr, stop, d, tracking=observe is not None, observe=observe):
+            if confirm_reel(scr, stop, d, tracking=observe is not None, observe=observe, history=history):
                 log(tr("Minigame detectado após {} Enter.").format(sent))
                 return True
             now = time.monotonic()
@@ -1054,10 +1076,12 @@ def reel(inp, scr, stop):
         ctl.model = model
     ctl.screen = scr.w
     read = reel_reader(ctl)
+    recovery = fisica.HoldRecovery(scr.w, model, CFG["hold_moves_right"])
     if precise:
         log(tr("Precisão máxima • acompanhando a velocidade do peixe e da barra."))
     start = last_seen = last_motion = time.monotonic()
     position = None
+    fragment_since = None
     status = "interrupted"
     decisions = deque(maxlen=30000)
     inputs = deque(maxlen=30000)
@@ -1086,11 +1110,24 @@ def reel(inp, scr, stop):
                 return False
             if adaptive and now-stamp > .060:
                 d = None
+            if (position is not None and d and d["fish_x"] is not None
+                    and lancamento.fragment(d, position[2]-position[1]+1, image.shape[1])):
+                # Um ornamento no fim do reel não deve provocar pulsos.
+                # Se o encolhimento persistir, aceite a nova largura.
+                if fragment_since is None:
+                    fragment_since = now
+                if now-fragment_since < min(.075, CFG["reel_end_grace"]*.5):
+                    d = None
+            else:
+                fragment_since = None
             if d is None or d["fish_x"] is None:
                 # Um reflexo claro pode sobreviver à saída do minigame.
                 # Somente o par barra + marcador renova o tempo de atividade.
+                recovery.reset_samples()
                 fallback = None
-                if (adaptive and ctl.previous is not None and not ctl.pulsing
+                if recovery.pending:
+                    send(False)
+                elif (adaptive and ctl.previous is not None and not ctl.pulsing
                         and now-ctl.previous < min(.045, CFG["gap_keep"])):
                     send(ctl.choose(now, ctl.tracker.width))
                     fallback = ctl.decision(now-start, ctl.fish.x)
@@ -1129,8 +1166,21 @@ def reel(inp, scr, stop):
                                        now-stamp, d.get("source") == "partial")
                 else:
                     command = ctl.step(d["bar_c"], d["fish_x"], width, now)
-                send(command)
+                actual, action = recovery.update(
+                    now, command, d["bar_c"], d["fish_x"], width, image.shape[1],
+                    d.get("source") != "partial" and now-stamp <= .060)
+                send(actual)
+                if not adaptive and actual != command and ctl.commands:
+                    # O controle clássico registra a intenção em drive().
+                    # Corrija o histórico usado na compensação de atraso.
+                    if ctl.commands[-1][0] == now:
+                        ctl.commands.pop()
+                    right = actual == CFG["hold_moves_right"]
+                    if not ctl.commands or ctl.commands[-1][1] != right:
+                        ctl.commands.append((now, right))
                 decision = ctl.decision(now-start, d["fish_x"])
+                if action:
+                    decision.update(recovery=action, requested=bool(command), down=bool(actual))
                 decision.update(raw_center=d["bar_c"], raw_width=width, source=d.get("source", "detector"))
                 decision.update(frame_age=now-stamp, detection=now-captured,
                                 processing=time.monotonic()-now)
@@ -1375,7 +1425,8 @@ def session(stop, navigate):
     inp = None
     fails = 0
     completed = 0
-    recent_shakes = deque(maxlen=4)
+    history = lancamento.ReelHistory()
+    misses = 0
     limit = None if CFG["infinite"] else CFG["cycle_limit"]
     try:
         if stop.is_set():
@@ -1406,7 +1457,7 @@ def session(stop, navigate):
                     active = detect(scr.grab_region(capture_region()), tracking=CFG["precision"])
                     if stop.is_set():
                         return
-                resumed = confirm_reel(scr, stop, active, tracking=CFG["precision"])
+                resumed = confirm_reel(scr, stop, active, tracking=CFG["precision"], history=history)
                 if stop.is_set():
                     return
                 if resumed and frozen_reel:
@@ -1422,7 +1473,8 @@ def session(stop, navigate):
                     log(tr("Minigame encontrado. Retomando sem lançar."))
                     ready = True
                 else:
-                    result = cast(inp, scr, stop)
+                    hold = history.retry_hold(CFG, misses)
+                    result = cast(inp, scr, stop, hold)
                     if not result or stop.is_set():
                         return
                     # A animação pode esconder a subida mesmo com a vara lançada.
@@ -1430,30 +1482,18 @@ def session(stop, navigate):
                     quick = result is CAST_NO_RISE and completed > 0 and not fails
                     if quick:
                         retry_started = time.monotonic()
-                    # Após pescas rápidas, um lançamento ignorado não deve
-                    # bloquear pelo tempo inteiro do Shake. Dê mais tempo
-                    # na repetição para não encurtar toda isca demorada.
                     budget = None
                     if limit is None and CFG["shake_mode"] == "until_reel":
-                        if recent_shakes:
-                            typical = max(recent_shakes)
-                            budget = max(2.5, 2 * typical + .5)
-                            if fails:
-                                budget = max(budget, 5. if fails == 1 else 8.)
-                        elif CFG["cast_mode"] == "time":
-                            budget = 8.
-                        # Uma isca excepcionalmente lenta ainda recebe uma
-                        # tentativa com o prazo integral configurado.
-                        if fails and fails % 3 == 0:
-                            budget = None
+                        budget = history.budget(CFG["cast_mode"], fails)
                     shake_start = time.monotonic()
                     ready = shake(inp, scr, stop, result in (CAST_NO_RISE, CAST_UNCONFIRMED),
-                                  quick=quick, budget=budget)
+                                  quick=quick, budget=budget, history=history)
                     if ready:
                         shake_elapsed = time.monotonic() - shake_start
                         retry_started = None
                 if stop.is_set():
                     return
+                misses = 0 if ready else misses + 1
                 finished = ready and reel(inp, scr, stop)
                 frozen_reel = finished is None
             except (CaptureError, OSError) as exc:
@@ -1493,7 +1533,7 @@ def session(stop, navigate):
                     return
                 continue
             if shake_elapsed is not None:
-                recent_shakes.append(shake_elapsed)
+                history.shakes.append(shake_elapsed)
             fails = 0
             phase(tr("Fim do ciclo"))
             completed += 1

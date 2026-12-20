@@ -490,3 +490,170 @@ class Recuperacao(unittest.TestCase):
         self.assertAlmostEqual(starts[1], 2.1, delta=.12)
         self.assertEqual(self.messages.count(("cycle", 1)), 2)
         self.assertFalse(g.down)
+
+    def test_reel_recupera_pressao_perdida_na_borda(self):
+        # O driver aceita o evento, mas o jogo só vê o próximo pressionamento.
+        for precision, predictive, hold_right in ((True, True, True), (True, False, True),
+                                                  (False, False, True), (True, True, False)):
+            with self.subTest(precision=precision, predictive=predictive, hold_right=hold_right):
+                g = Jogo()
+                f.CFG.update(precision=precision, predictive=predictive,
+                             hold_moves_right=hold_right, loop_sleep=.01)
+                def frame(area):
+                    if g.t > .85:
+                        return g.empty
+                    img = g.empty.copy()
+                    presses = [t for t, down in g.events if down]
+                    x = 54 if len(presses) < 2 else 54+round(200*(g.t-presses[1]))
+                    fish = 270+int(15*g.t)
+                    img[20:60, x-40:x+40] = 240
+                    img[8:72, fish-4:fish+4] = f.CFG["fish_rgb"]
+                    return img if hold_right else img[:, ::-1]
+                g.grab_region = frame
+                with patch.object(f, "time", g):
+                    self.assertTrue(f.reel(g, g, g))
+                presses = [t for t, down in g.events if down]
+                self.assertGreaterEqual(len(presses), 2, g.events)
+                self.assertLess(presses[1], .45)
+                self.assertGreaterEqual(presses[1] - g.events[1][0], .03)
+                self.assertFalse(g.down)
+                latest = max((f.SETTINGS.parent/"auditoria").glob("reel-*.json"))
+                record = json.loads(latest.read_text())
+                self.assertTrue(any(d.get("recovery") == "retry" for d in record["decisions"]))
+
+    def test_reel_nao_reaperta_sem_marcador_ou_apos_pausa(self):
+        for stop in (False, True):
+            with self.subTest(stop=stop):
+                g = Jogo()
+                f.CFG.update(loop_sleep=.01)
+                img = g.light.copy()
+                img[8:72, 310:318] = f.CFG["fish_rgb"]
+                def frame(area):
+                    if len(g.events) >= 2:
+                        g.stopped = stop
+                        return g.empty
+                    return img
+                g.grab_region = frame
+                with patch.object(f, "time", g):
+                    self.assertEqual(f.reel(g, g, g), not stop)
+                self.assertEqual([down for t, down in g.events], [True, False])
+                self.assertFalse(g.down)
+
+    def test_recuperacao_respeita_frenagem_limites_e_lacunas(self):
+        for kind in ("freio", "movimento", "limite", "parcial", "lacuna", "resize", "perto"):
+            with self.subTest(kind=kind):
+                guard = f.fisica.HoldRecovery(1920, f.DEFAULTS["physics"], True)
+                for i in range(100):
+                    t = i*.01
+                    x = 300.
+                    if kind == "freio":
+                        x += -220*t + 300*t*t
+                    elif kind == "movimento":
+                        x += 65*t
+                    elif kind == "limite":
+                        x = 732.
+                    elif kind == "lacuna" and i%10 == 0:
+                        guard.reset_samples()
+                    width = 200 if kind == "resize" and i%10 < 5 else 120
+                    fish = x+4 if kind == "perto" else 780
+                    self.assertEqual(guard.update(t, True, x, fish, width, 806,
+                                                  kind != "parcial"), (True, None))
+
+    def test_recuperacao_tem_intervalo_e_cancela_na_virada(self):
+        guard = f.fisica.HoldRecovery(1920, {}, True)
+        retries = []
+        for i in range(200):
+            actual, action = guard.update(i*.01, True, 200, 560, 380, 806)
+            if action == "release":
+                retries.append(i)
+                self.assertFalse(actual)
+        self.assertGreaterEqual(len(retries), 2)
+        self.assertTrue(all(b-a >= 38 for a, b in zip(retries, retries[1:])))
+        for i in range(200, 300):
+            if guard.update(i*.01, True, 200, 560, 380, 806)[1] == "release":
+                break
+        self.assertTrue(guard.pending)
+        self.assertEqual(guard.update(3., False, 200, 90, 380, 806), (False, None))
+        self.assertFalse(guard.pending)
+
+    def test_tempo_fixo_recupera_clique_curto_apos_ciclo(self):
+        g = self.game
+        f.CFG.update(infinite=True, cast_mode="time", cast_hold=.2, cast_hold_max=1.5,
+                     after_catch_wait=0., shake_start_delay=.1, shake_timeout=30,
+                     nav_key_once=False, loop_sleep=.02)
+        casts = []
+        def hold(down):
+            Jogo.hold(g, down)
+            if self.messages and self.messages[-1] == ("log", f.tr("Lançamento")):
+                if down:
+                    casts.append([g.t, None])
+                elif casts and casts[-1][1] is None:
+                    casts[-1][1] = g.t
+        def frame(area):
+            start, end = casts[-1]
+            if self.messages.count(("cycle", 1)) >= 2 or len(casts) > 3:
+                g.stopped = True
+                return g.empty
+            # Após a primeira pesca, o jogo ignora cliques de 200 ms.
+            ok = len(casts) == 1 or end-start >= .35
+            return g.fish if ok and .8 < g.t-end < 1.3 else g.empty
+        g.hold = hold
+        g.grab_region = frame
+        f.session(g, g)
+        self.assertEqual(self.messages.count(("cycle", 1)), 2)
+        self.assertAlmostEqual(casts[1][1]-casts[1][0], .2)
+        self.assertLess(casts[2][0]-casts[1][0], 2.1)
+        self.assertGreaterEqual(casts[2][1]-casts[2][0], .35)
+        self.assertEqual(f.CFG["cast_hold"], .2)
+        self.assertFalse(g.down)
+
+    def test_nao_confunde_faixa_residual_com_novo_ciclo(self):
+        g = self.game
+        f.CFG.update(infinite=False, cycle_limit=2, cast_mode="time", cast_hold=.2,
+                     after_catch_wait=0., loop_sleep=.01, shake_start_delay=.1)
+        small = g.empty.copy()
+        small[20:60, 260:281] = 240
+        small[8:72, 256:264] = f.CFG["fish_rgb"]
+        def frame(area):
+            if g.t < .7 or 2.25 < g.t < 2.85:
+                return g.fish
+            if 1.21 < g.t < 1.91:
+                return small
+            return g.empty
+        g.grab_region = frame
+        f.session(g, g)
+        self.assertFalse(any(1.22 < t < 1.91 and down for t, down in g.events))
+        self.assertGreater(g.t, 3.)
+        self.assertEqual(self.messages.count(("cycle", 1)), 2)
+
+    def test_faixa_longe_do_peixe_precisa_movimento_apos_barra_larga(self):
+        g = self.game
+        history = f.lancamento.ReelHistory()
+        history.width = 396
+        img = np.zeros((80, 806, 3), np.uint8)
+        img[20:60, 357:410] = 240
+        img[8:72, 524:532] = f.CFG["fish_rgb"]
+        g.image = img
+        first = f.detect(img)
+        self.assertIsNotNone(first["fish_x"])
+        self.assertFalse(f.confirm_reel(g, g, first, history=history))
+        self.assertEqual(history.width, 396)
+        start = g.t
+        g.grab_region = lambda _: np.roll(img, int((g.t-start)*80), axis=1)
+        self.assertTrue(f.confirm_reel(g, g, first, history=history))
+        self.assertEqual(history.width, 53)
+
+    def test_recuperacao_respeita_duracao_e_modo(self):
+        history = f.lancamento.ReelHistory()
+        cfg = dict(f.CFG, cast_mode="time", cast_hold=.2, cast_hold_max=.45,
+                   infinite=True, shake_mode="until_reel")
+        self.assertEqual(history.retry_hold(cfg, 1), .2)
+        history.shakes.extend([.9, 1., .95, 15.])
+        self.assertLess(history.budget("time", 0), 2.)
+        self.assertIsNone(history.budget("time", 3))
+        self.assertEqual(history.retry_hold(cfg, 0), .2)
+        self.assertEqual(history.retry_hold(cfg, 1), .4)
+        self.assertEqual(history.retry_hold(cfg, 2), .45)
+        for change in (dict(infinite=False), dict(shake_mode="count"), dict(cast_mode="auto")):
+            self.assertEqual(history.retry_hold(dict(cfg, **change), 2), .2)
+        self.assertEqual(history.retry_hold(dict(cfg, cast_hold=.8, cast_hold_max=1.), 2), .8)
