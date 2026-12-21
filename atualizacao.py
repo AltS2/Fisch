@@ -12,7 +12,7 @@ import time
 import urllib.request
 import zipfile
 
-VERSION = "2026.12.20.1"
+VERSION = "2026.12.21.1"
 API = "https://api.github.com/repos/AltS2/Fisch/releases/latest"
 BASE = "https://github.com/AltS2/Fisch/releases/download/"
 WINDOWS = sys.platform == "win32"

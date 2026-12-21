@@ -71,6 +71,62 @@ def run_rgb(seed=51, frames=360, rod="general"):
     return results
 
 
+def boss_scene(i, size=572, effect=True, marker=True, offset=0):
+    """Trilho lilás, marcador em degradê e efeitos com posições conhecidas."""
+    k = size/572
+    h = round(76*k)
+    y = h//2 + round(offset*k)
+    x = size//2 + round(k*(40*np.sin(.094*i) + (56 if 32 <= i%120 < 65 else 0)))
+    half = round(k*(56+29*np.cos(.13*i)))
+    left, end = x-half, x+half
+    if 75 <= i%120 < 91:
+        left += round(.68*half)
+    fish = size//2 + round(k*145*np.sin(.17*i))
+    if i%29 == 8:
+        fish = left
+    image = np.full((h, size, 3), [30, 16, 39], np.uint8)
+    rail = round(12*k)
+    image[y-rail:y+rail, round(10*k):-round(10*k)] = (161, 166, 197)
+    pad = round(k*17)
+    color = (188, 201, 252)
+    if effect:
+        phase = i*.25 + np.linspace(0, 5, end-left)[:, None] + np.arange(3)*2.094
+        color = 133+107*np.sin(phase)
+    image[max(0, y-pad):y+pad, left:end] = color
+    if 93 <= i%120 < 105:
+        image[y-4:y+4, left:end] = (40, 27, 53)
+    if marker:
+        m = round(k*22)
+        a, b = max(0, y-m), min(h, y+m)
+        image[a:b, fish-round(3*k):fish+round(3*k)] = np.linspace(
+            (65, 244, 255), (206, 134, 251), 2*m)[a-y+m:b-y+m, None]
+    return image, (left+end-1)/2, end-left, fish-.5
+
+
+def run_boss(rod="general", frames=240):
+    presets = {"custom:A": dict(rgb=[240]*3, tol=8, end=None, shapes=True)}
+    with patch.object(fisch, "CFG", dict(fisch.DEFAULTS, rod=rod, presets=presets)):
+        results = {}
+        for size, offset, effect in ((572, -17, False), (572, 0, True), (806, 17, True),
+                                     (403, -14, True), (1076, 0, True)):
+            read = fisch.reel_reader(fisch.PrecisionController())
+            errors, times = [], []
+            for i in range(frames):
+                img, x, w, fish = boss_scene(i, size, effect, offset=offset)
+                start = time.perf_counter_ns()
+                d = read(img, i/90)
+                times.append((time.perf_counter_ns()-start)/1e6)
+                if d and d["fish_x"] is not None:
+                    errors.append((abs(d["bar_c"]-x), abs(d["fish_x"]-fish),
+                                   abs(d["bar_r"]-d["bar_l"]+1-w)))
+            results[f"{size}/{offset}"] = dict(
+                frames=frames, lost=frames-len(errors),
+                wrong=sum(max(e[:2]) > 5 for e in errors),
+                max_error=np.max(errors, axis=0).tolist() if errors else None,
+                p95_ms=round(float(np.percentile(times, 95)), 3))
+    return results
+
+
 def run(seed=19, reels=32, frames=100, rod="general"):
     rng = np.random.default_rng(seed)
     model = fisch.DEFAULTS["physics"]
@@ -133,6 +189,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seed", type=int, default=19)
     parser.add_argument("--rod", default="general", choices=["general", "normal", "merlin", "custom:A"])
-    parser.add_argument("--rgb", action="store_true", help="Trocar cor e largura em cada quadro")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--boss", action="store_true", help="Testar recortes, empurrões e cortes de barra")
+    modes.add_argument("--rgb", action="store_true", help="Trocar cor e largura em cada quadro")
     args = parser.parse_args()
-    print(json.dumps((run_rgb if args.rgb else run)(seed=args.seed, rod=args.rod), indent=2))
+    result = run_boss(args.rod) if args.boss else (run_rgb if args.rgb else run)(seed=args.seed, rod=args.rod)
+    print(json.dumps(result, indent=2))

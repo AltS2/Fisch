@@ -200,6 +200,48 @@ def replay(root, reference):
     }
 
 
+def bosses(reference):
+    """Ensaio em malha fechada com perturbações independentes da previsão."""
+    rows = []
+    for fps in (60, 120):
+        for period in (.18, .28, .42, .64):
+            for direction in (-1, 1):
+                for slowdown in (1., .5, .25):
+                    for push in (0, 1):
+                        ctl = fisica.Predictive(reference, 1920, external_clock=True)
+                        recovery = fisica.HoldRecovery(1920, reference, True)
+                        dt = 1/fps
+                        scheduled = deque([False]*round(reference["delay"]*fps))
+                        x, v = 403., 0.
+                        errors, outside = [], []
+                        for i in range(6*fps):
+                            t = i*dt
+                            fish = 403+direction*min(62, 120*period)*math.sin(t*math.pi/period)
+                            if push and i in (fps, 3*fps, 5*fps):
+                                x += direction*(65 if i != 3*fps else -85)
+                            slow = slowdown if 1.25 < t < 4.75 else 1.
+                            force = reference["right"] if scheduled.popleft() else -reference["left"]
+                            if push and (2.2 < t < 2.34 or 4 < t < 4.16):
+                                force += direction*(820 if t < 3 else -870)
+                            v = max(-240., min(240., v+(force*slow-v*.22)*dt))
+                            x = min(681., max(125., x+v*dt))
+                            if x in (125., 681.):
+                                v = 0.
+                            width = 146 if t < .8 else round(95+42*math.cos(8*t))
+                            cut = round(width*.38) if 2.65 < t < 2.92 else 0
+                            center = round(x+direction*cut/2)
+                            width -= cut
+                            errors.append(abs(center-fish))
+                            outside.append(errors[-1] > width/2)
+                            command = ctl.step(center, round(fish), width, t)
+                            down, _ = recovery.update(t, command, center, fish, width, 806)
+                            ctl.command(t, down)
+                            scheduled.append(down)
+                        rows.append(dict(error_px=mean(errors), outside_pct=100*mean(outside)))
+    return dict(cases=len(rows), error_px=round(mean(r["error_px"] for r in rows), 4),
+                outside_pct=round(mean(r["outside_pct"] for r in rows), 4))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -209,6 +251,7 @@ def main():
     parser.add_argument(
         "--auditoria", action="store_true", help="Reproduzir as últimas pescas registradas"
     )
+    parser.add_argument("--boss", action="store_true", help="Simular empurrões, lentidão e cortes")
     args = parser.parse_args()
     settings = ROOT / "ajustes.json"
     cfg = json.loads(settings.read_text(encoding="utf-8")) if settings.exists() else {}
@@ -221,6 +264,9 @@ def main():
         right=ref["right"] * 1920 / ref["screen"],
         screen=1920,
     )
+    if args.boss:
+        print(json.dumps(bosses(ref), indent=2))
+        return
     if args.auditoria:
         print(json.dumps(replay(ROOT, ref), indent=2))
         return

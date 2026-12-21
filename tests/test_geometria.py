@@ -162,3 +162,49 @@ class Efeitos(unittest.TestCase):
         self.assertEqual(d["fish_x"], 403.5)
         img[:, 400:408] = 0
         self.assertIsNone(fisch.skins.styled(img))
+
+    def test_boss_degrade_recorte_deslocado_e_cortes(self):
+        for rod in ("general", "merlin", "normal", "custom:A"):
+            fisch.CFG["rod"] = rod
+            read = fisch.reel_reader(fisch.PrecisionController())
+            for i in range(120):
+                image, center, width, fish = visual.boss_scene(i, 573, offset=-17)
+                with self.subTest(rod=rod, frame=i):
+                    d = read(image, i/90)
+                    self.assertIsNotNone(d)
+                    self.assertAlmostEqual(d["bar_c"], center, delta=4)
+                    self.assertAlmostEqual(d["fish_x"], fish, delta=1)
+                    self.assertAlmostEqual(d["bar_r"]-d["bar_l"]+1, width, delta=8)
+
+    def test_boss_sem_marcador_ou_sem_barra(self):
+        for i in (0, 32, 93):
+            img, *_ = visual.boss_scene(i, marker=False)
+            self.assertIsNone(fisch.skins.styled(img))
+        img, x, width, fish = visual.boss_scene(0)
+        img[:, :] = (30, 16, 39)
+        img[26:50, 10:-10] = (161, 166, 197)
+        img[16:60, 283:289] = np.linspace((65, 244, 255), (206, 134, 251), 44)[:, None]
+        self.assertIsNone(fisch.skins.styled(img))
+
+    def test_empurrao_confirmado_sem_esperar_memoria_expirar(self):
+        p = dict(rgb=[208, 50, 142], end=None, tol=0, fish_rgb=[48, 185, 244], fish_tol=3)
+        fisch.CFG.update(rod="custom:B", presets={"custom:B": p})
+        read = fisch.reel_reader(fisch.Controller())
+        def scene(x):
+            img = np.zeros((90, 806, 3), np.uint8)
+            img[24:64, x-55:x+55] = p["rgb"]
+            img[9:79, 435:443] = p["fish_rgb"]
+            return img
+        self.assertIsNotNone(read(scene(330), 0))
+        self.assertIsNone(read(scene(410), .01))
+        self.assertIsNone(read(scene(520), .02))
+        self.assertAlmostEqual(read(scene(521), .03)["bar_c"], 520.5)
+        self.assertIsNone(read(np.zeros_like(scene(521)), .04))
+
+    def test_pastel_com_fundo_quase_igual_ao_trilho(self):
+        image, center, width, fish = visual.boss_scene(0, effect=False)
+        image[np.all(image == (30, 16, 39), axis=2)] = (160, 156, 191)
+        d = fisch.skins.styled(image)
+        self.assertAlmostEqual(d["fish_x"], fish, delta=1)
+        self.assertAlmostEqual(d["bar_c"], center, delta=1)
+        self.assertEqual(d["bar_r"]-d["bar_l"]+1, width)

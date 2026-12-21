@@ -278,3 +278,28 @@ class Preditivo(unittest.TestCase):
             self.assertEqual(result["reels"], 1)
             self.assertEqual(set(result["metrics"]), {"preditivo", "anterior"})
             self.assertEqual(record.read_text(), original)
+
+    def test_empurrao_nao_vira_velocidade_ficticia(self):
+        for sign in (-1, 1):
+            c = fisica.Predictive(MODEL, 1920)
+            for i in range(20):
+                c.step(400, 400, 160, i/90)
+            down = c.step(400+sign*70, 400, 68, 20/90)
+            self.assertEqual(c.bar.x, 400+sign*70)
+            self.assertEqual(c.bar.v, 0)
+            self.assertEqual(down, sign < 0)
+            self.assertEqual(len(c.history), 1)
+
+    def test_lentidao_temporaria_nao_substitui_calibracao(self):
+        model = MODEL.copy()
+        c = fisica.Predictive(model, 1920)
+        c.command(0., True)
+        for i in range(44):
+            t = i/100
+            c.learn(t, 300+90*t*t, 80)
+        self.assertLess(c.mobility, .6)
+        for i in range(44, 200):
+            c.step(315, 315, 80, i/100, partial=True)
+        self.assertGreater(c.mobility, .94)
+        self.assertEqual(MODEL, model)
+        self.assertEqual(fisica.Predictive(model, 1920).mobility, 1.)

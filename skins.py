@@ -99,7 +99,84 @@ def _spoon(img):
     return _styled(left, right, fish, "spoon")
 
 
-def _pastel(img):
+def _pastel_rail(img):
+    """Localize o trilho primeiro. O centro do recorte pode estar fora dele."""
+    h, w = img.shape[:2]
+    r, g, b = img[:, ::7].transpose(2, 0, 1)
+    rail = ((b >= 132) & (r > 88) & (g > 94) & (r < 213)
+            & (b.astype(np.int16)-r >= 7) & (g < 221))
+    rows = rail.sum(1)
+    peak = rows.max()
+    if peak < w*.045:
+        return None
+    spans = _segments(rows >= max(w*.043, peak*.56), 1)
+    for top, end in spans:
+        if not .024*w <= end-top <= .068*w:
+            continue
+        y = (top+end)//2
+        pad = max(3, round((end-top)*.36))
+        if y-pad < 0 or y+pad >= h:
+            continue
+        # O vermelho cresce e o verde decresce ao longo do marcador.
+        # Verifique dentro do trilho, mesmo se uma ponta estiver cortada.
+        upper, lower = img[[y-pad, y+pad]].astype(np.int16)
+        r1, g1, b1 = upper.T
+        r2, g2, b2 = lower.T
+        line = ((b1 >= 162) & (b2 >= 162) & (g1-r1 >= 16)
+                & (r2-r1 >= 19) & (g1-g2 >= 12) & (b2-g2 >= 21)
+                & (b1-r1 >= 41))
+        tips = [(a, z) for a, z in _segments(line, 1) if 2 <= z-a <= w*.025]
+        if len(tips) != 1:
+            continue
+        a, z = tips[0]
+        fish = (a+z-1)/2
+        # A barra é mais alta que o trilho. Compare as cores de cada
+        # coluna logo dentro e fora das duas bordas horizontais.
+        over = max(1, round((end-top)*.10))
+        cuts = []
+        for pos, inside in ((top-over, upper), (end-1+over, lower)):
+            if 0 <= pos < h:
+                cuts.append(np.abs(img[pos]-inside).max(1))
+        if not cuts:
+            continue
+        contrast = np.minimum.reduce(cuts)
+        # Use o quartil superior para não tratar uma barra larga como fundo.
+        index = w*3//4
+        baseline = int(np.partition(contrast, index)[index])
+        if baseline < 28:
+            continue
+        control = (contrast < max(18, baseline*.52)) & (np.maximum(upper, lower).max(1) >= 88)
+        # Exclua o fundo além do trilho.
+        border = max(1, round(w*.009))
+        control[:border] = control[-border:] = False
+        margin = max(1, round(.004*w))
+        control[max(0, a-margin):z+margin] = False
+        runs = [(l, u) for l, u in _segments(control, z-a+2*margin+1)
+                if .023*w <= u-l < .89*w]
+        if len(runs) == 1:
+            l, u = runs[0]
+            # As quinas arredondadas encurtam apenas as linhas externas.
+            # Refine as pontas pela cor interna se o miolo for azul-claro.
+            blue = img[y, :, 2]
+            bright = blue > int(b1[int(fish)])*.91
+            if bright[l:u].mean() > .8 and bright.mean() < .65:
+                radius = max(3, round(.012*w))
+                while l > max(0, runs[0][0]-radius) and bright[l-1] and not a <= l-1 < z:
+                    l -= 1
+                while u < min(w, runs[0][1]+radius) and bright[u] and not a <= u < z:
+                    u += 1
+            # No cruzamento de uma ponta, a posição só é conhecida dentro
+            # da largura do traço. Use o centro desse intervalo.
+            if z <= l <= z+margin:
+                l = round(fish+.5)
+            if a-margin <= u <= a:
+                u = round(fish+.5)
+            return _styled(l, u, fish, "pastel")
+    return None
+
+
+def _pastel_tips(img):
+    """Fundo e trilho semelhantes. Exija as duas pontas coloridas e o miolo claro."""
     h, w = img.shape[:2]
     r, g, b = img[::2].transpose(2, 0, 1)
     cyan = (r < 129) & (g > 210) & (b > 226)
@@ -129,10 +206,14 @@ def _pastel(img):
     return _styled(*bars[0], fish, "pastel")
 
 
+def _pastel(img):
+    return _pastel_rail(img) or _pastel_tips(img)
+
+
 def styled(img, style=None):
     """Só prossiga com a assinatura visual completa de cada efeito."""
     h, w = img.shape[:2]
-    if h < 40 or w < 120:
+    if h < 32 or w < 120:
         return None
     if style:
         return {"ruinous": _ruinous, "spoon": _spoon, "pastel": _pastel}[style](img)
@@ -141,7 +222,7 @@ def styled(img, style=None):
         result = _ruinous(img)
         if result:
             return result
-    if np.count_nonzero(sample[:, 2] > 180) > w*.1:
+    if np.count_nonzero(img[::6, ::13, 2] >= 132) >= w*.048:
         result = _pastel(img)
         if result:
             return result
@@ -435,6 +516,12 @@ def geometry(img, expected=None, half=None):
         if (abs(t-v) > 1 or abs(u-z) > 1 or abs(t0-t1) > 1 or abs(u0-u1) > 1
                 or t > t0+1 or u < u0-1 or right-left < max(14, w*.017)):
             return None
+        # Uma borda dupla do trilho pode imitar a ponta do controle
+        # quando há outros traços tão altos quanto o suposto marcador.
+        if (min(left-start, end-right) <= 2
+                and any(u-t+1 >= height-1 and not a[0]-4 <= x <= b[0]+4
+                        for x, t, u in points[2:])):
+            return None
         # As duas partes visíveis do trilho precisam ter aparência compatível.
         row = (a[1]+a[2])//2*step
         if np.max(np.abs(img[row, start+2].astype(int)-img[row, end-3])) > 36:
@@ -583,6 +670,7 @@ class Tracker:
         self.shapes = shapes
         self.color_lock = False
         self.geometric = False
+        self.candidate = None
         self.style = None
         self.marker = None
         self.alert_until = -1.
@@ -666,11 +754,22 @@ class Tracker:
             accel = max(self.model["left"], self.model["right"])*self.scale if self.model else 5000
             tolerance = 6 + 350*dt + .5*accel*dt*dt
         direct = False
+        # Não deixe o modelo antigo esconder um empurrão real. Uma segunda
+        # leitura independente confirma a nova posição em vez de esperar 120 ms.
+        candidate, self.candidate = self.candidate, None
+        if active and candidate is not None:
+            stamp, center, width = candidate
+            fresh = detect(image)
+            if (now-stamp <= .060 and fresh and fresh["fish_x"] is not None
+                    and abs(fresh["bar_c"]-center) <= tolerance
+                    and abs(fresh["bar_r"]-fresh["bar_l"]-width) <= max(12, width*.28)):
+                d = fresh
+                active = False
         if active and self.style:
             d = styled(image, self.style)
         if active and self.geometric:
             d = geometry(image, expected if now-self.confirmed <= .15 else None, self.half)
-        if self.shapes and d is None:
+        if self.shapes and (d is None or not active):
             frame = self._features(image)
             if active:
                 reach = 22 + 2400*dt
@@ -701,7 +800,7 @@ class Tracker:
                 d = recover(image, expected, tolerance, self.half, now-self.confirmed <= .120) or d
         if d is None or d["fish_x"] is None:
             return d
-        if active and (d.get("wishkeeper") or d.get("style") in ("spoon", "pastel")) and now-self.confirmed <= .085:
+        if active and (d.get("wishkeeper") or d.get("style") == "spoon") and now-self.confirmed <= .085:
             # A linha e seu halo podem alargar ou encobrir uma ponta.
             # Exija uma ponta oposta estável antes de descontar o halo.
             side = 1 if d["fish_x"] > expected else -1
@@ -712,7 +811,16 @@ class Tracker:
                 d = dict(d, bar_c=center, bar_l=int(center-self.half),
                          bar_r=int(center+self.half), source="partial")
         if active and abs(d["bar_c"]-expected) > tolerance:
-            return None
+            if (self.style and self.style == d.get("style")
+                    and abs(d["bar_c"]-self.center) <= .15*image.shape[1]
+                    and d.get("source") != "partial"):
+                # O marcador e o trilho desta skin foram medidos de novo.
+                # A perda de um pedaço altera o centro sem acelerar a barra.
+                active = False
+            else:
+                if d.get("source") != "partial":
+                    self.candidate = (now, d["bar_c"], d["bar_r"]-d["bar_l"])
+                return None
         self.style = d.get("style")
         self.geometric = bool(d.get("geometry"))
         if self.geometric:

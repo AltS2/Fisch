@@ -362,8 +362,13 @@ class Predictive:
         self.count = 0
         self.flip_at = self.zigzag_until = -100.0
         self.previous_direction = 0
+        self.turn_x = None
+        self.midpoint = None
         self.history = deque(maxlen=160)
         self.last_fit = -1.0
+        self.mobility = 1.
+        self.mobility_at = self.pushed_at = -math.inf
+        self.weak_at = -math.inf
         self.peaks = [0.0, 0.0]
         self.plateau = [0, 0]
         self.limits = [math.inf, math.inf]
@@ -396,7 +401,7 @@ class Predictive:
         if h and (abs(width - h[-1][2]) > max(5, 0.10 * width) or t - h[-1][0] > 0.05):
             h.clear()
         h.append((t, x, width))
-        if t - self.last_fit < 0.04 or t - h[0][0] < 0.155 or len(self.commands) < 2:
+        if t - self.last_fit < 0.04 or t - h[0][0] < 0.155 or not self.commands:
             return
         self.last_fit = t
         mid = next(row for row in reversed(h) if row[0] <= t - 0.065)
@@ -443,6 +448,17 @@ class Predictive:
         sign = 1 if f >= 0.9 else -1
         force = self.live[key]
         measured = sign * (accel + self.live["drag"] * 0.5 * (v0 + v1))
+        # Estime a perda temporária de força em comandos sustentados.
+        ratio = measured / self.base[key]
+        if -.1 <= ratio <= 1.7 and abs(v1) < self.base["peak_"+key]*self.scale*.95:
+            ratio = max(.25, min(1., ratio))
+            # Duas medições próximas evitam aprender lentidão por causa
+            # de uma colisão ou de um único quadro quantizado.
+            weak = ratio < .62 and t-self.weak_at <= .13
+            self.weak_at = t if ratio < .62 else -math.inf
+            if weak or self.mobility < 1.:
+                self.mobility += (.30 if ratio < self.mobility else .45)*(ratio-self.mobility)
+                self.mobility_at = t
         if 0.3 * force < measured < 1.8 * force:
             self.live[key] = max(
                 0.70 * self.base[key],
@@ -478,6 +494,7 @@ class Predictive:
         length = self.lead * (1.05 - 0.10 * narrow) + extra * min(
             1.0, max(0.0, abs(self.fish.v) - 150) / 70
         )
+        length += (1-self.mobility)*.16
         block = (length - dt) * 0.5
         drag = m["drag"]
         k = -math.expm1(-drag * block) / drag if drag > 1e-6 else block
@@ -513,6 +530,8 @@ class Predictive:
         if self.previous is None or t - self.previous > 0.085:
             self.flip_at = self.zigzag_until = -100.0
             self.previous_direction = 0
+            self.turn_x = self.midpoint = None
+            self.weak_at = -math.inf
             self.last_delta = 0.0
             self.period = 0.012
             self.balance = 0.0
@@ -521,9 +540,26 @@ class Predictive:
         else:
             dt = t - self.previous
             self.period += 0.12 * (min(0.033, dt) - self.period)
+            if t-self.mobility_at > .55:
+                self.mobility += dt/(dt+.35)*(1-self.mobility)
+                if self.mobility > .98:
+                    self.mobility = 1.
             dx, v = self.propagate(self.previous, t, self.bar.v, lag)
-            noise = 400 + min(3000, abs(x - self.bar.x - dx) * 450)
-            self.bar.update(x, dt, dx, v, noise, 2.0 if partial else 0.18)
+            error = abs(x - self.bar.x - dx)
+            if not partial and error > max(7, self.scale*(5+360*dt)):
+                # Empurrão ou corte assimétrico. Não divida o salto pelo
+                # tempo de um quadro nem aprenda uma força inexistente.
+                self.bar = MotionFilter(x)
+                self.pushed_at = t
+                self.weak_at = -math.inf
+                self.history.clear()
+                self.limits = [math.inf, math.inf]
+                self.peaks = [0., 0.]
+                self.plateau = [0, 0]
+                self.balance = 0.
+            else:
+                noise = 400 + min(3000, error * 450)
+                self.bar.update(x, dt, dx, v, noise, 2.0 if partial else 0.18)
             residual = abs(fish_x - self.fish.x - self.fish.v * dt)
             self.fish.update(
                 fish_x, dt, self.fish.v * dt, self.fish.v, min(90000.0, 3000 + residual * 4500)
@@ -539,7 +575,9 @@ class Predictive:
             gap = t - self.flip_at
             if 0.045 < gap < 0.42 and self.previous_direction * self.reversal < 0:
                 self.zigzag_until = t + min(0.42, gap * 1.5)
+                self.midpoint = (self.turn_x+self.raw_fish)*.5
             if gap > 0.045:
+                self.turn_x = self.raw_fish
                 self.flip_at = t
                 self.previous_direction = self.reversal
         self.raw_fish = fish_x
@@ -564,6 +602,9 @@ class Predictive:
             # Evite perseguir a velocidade anterior em viradas sucessivas.
             target = 0.0
         error = self.fish.x - self.bar.x + target * elapsed - dx
+        if now < self.zigzag_until and self.midpoint is not None:
+            bound = width*0.45
+            error += max(-bound, min(bound, self.midpoint-self.fish.x))
         self.predicted = error + (target - velocity) * self.lead
         self.pulsing = abs(error) < min(width * 0.25, 16) and abs(velocity - target) < 80
         self.reason = "mpc"
@@ -571,7 +612,7 @@ class Predictive:
         # cinco pixels, integre a demanda para não perseguir arredondamentos.
         if abs(fv) < 30:
             self.reason = "settle"
-            brake = error - (velocity - target) * 0.175
+            brake = error - (velocity - target) * (0.175 + .15*(1-self.mobility))
             if abs(brake) > 5:
                 right = brake > 0
                 self.balance = 0.0
@@ -585,6 +626,13 @@ class Predictive:
         else:
             self.balance = 0.0
             right = self.plan(error, velocity, target, width, max(0.006, self.period))
+        # Após um empurrão ou com perda de força, antecipe a frenagem
+        # se a distância até a parada já exceder a distância restante.
+        force = self.live["left" if velocity > 0 else "right"]
+        if ((now-self.pushed_at < .65 or self.mobility < .80)
+                and velocity*error > 0 and abs(velocity) > 65*self.scale
+                and velocity**2 > 2*force*abs(error)*1.1):
+            right = velocity < 0
         if self.reversal and now - self.previous < 0.025:
             right = self.reversal > 0
             self.reversal = 0
@@ -607,6 +655,7 @@ class Predictive:
             fish_v=self.fish.v,
             predicted_error=self.predicted,
             delay=self.live["delay"],
+            mobility=self.mobility,
             age=self.age,
             left=self.live["left"],
             right=self.live["right"],
