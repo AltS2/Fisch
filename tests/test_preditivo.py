@@ -303,3 +303,43 @@ class Preditivo(unittest.TestCase):
         self.assertGreater(c.mobility, .94)
         self.assertEqual(MODEL, model)
         self.assertEqual(fisica.Predictive(model, 1920).mobility, 1.)
+
+    def test_forca_efetiva_reage_a_lentidao_extrema(self):
+        for right in (False, True):
+            model = MODEL.copy()
+            c = fisica.Predictive(model, 1920)
+            c.command(0., right)
+            sign = 1 if right else -1
+            for i in range(80):
+                t = i/100
+                c.learn(t, 300+sign*round(16*t*t), 90)
+            self.assertLess(c.mobility, .25)
+            self.assertGreaterEqual(c.mobility, .05)
+            _, velocity = c.propagate(.75, .80, 0., c.live["delay"])
+            self.assertGreater(sign*velocity, 0.)
+            self.assertLess(abs(velocity), 10.)
+            self.assertEqual(model, MODEL)
+
+    def test_virada_nao_confunde_aceleracao_com_empurrao(self):
+        c = fisica.Predictive(MODEL, 1920)
+        for i in range(12):
+            c.step(300, 310+i*3, 90, i*.01)
+        c.step(370, 342, 38, .12)
+        self.assertEqual(c.weak_votes, 0)
+        self.assertTrue(c.decision(.12, 342)["pushed"])
+        self.assertFalse(c.hold)
+        self.assertEqual(c.bar.v, 0.)
+        self.assertEqual(c.live, MODEL)
+
+    def test_simulador_extremo_varia_fps_e_forca(self):
+        import simulador
+
+        with patch.object(f, "Input", side_effect=AssertionError), patch.object(
+            f, "Screen", side_effect=AssertionError
+        ):
+            result = simulador.extreme(MODEL)
+        self.assertEqual(result["cases"], 108)
+        self.assertEqual(len(result["groups"]), 9)
+        self.assertIn("24fps/0.05", result["groups"])
+        self.assertIn("120fps/1", result["groups"])
+        self.assertLess(result["outside_pct"], 55)

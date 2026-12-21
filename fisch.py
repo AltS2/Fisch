@@ -374,7 +374,7 @@ def detect(img, *, tracking=False):
         if result is not None:
             return result
         if CFG["rod"] == "merlin":
-            return skins.geometry(img)
+            return skins.detect(img)
         result = skins.detect(img)
         if result is not None:
             return result
@@ -384,7 +384,7 @@ def detect(img, *, tracking=False):
             return result
     normal = detect_normal(img, tracking=tracking)
     if CFG["rod"] == "normal" and not (normal and normal["fish_x"] is not None):
-        return skins.geometry(img) or normal
+        return skins.detect(img) or normal
     return normal
 
 
@@ -617,7 +617,7 @@ class CaptureError(RuntimeError):
 
 
 class Screen:
-    def __init__(self):
+    def __init__(self, dimensions=None):
         import dbus
 
         self.dbus = dbus
@@ -626,8 +626,10 @@ class Screen:
             self.bus = dbus.SessionBus(private=True)
             obj = self.bus.get_object("org.kde.KWin", "/org/kde/KWin/ScreenShot2")
             self.iface = dbus.Interface(obj, "org.kde.KWin.ScreenShot2")
-            img = self.grab_screen()
-            self.h, self.w = img.shape[:2]
+            if dimensions is None:
+                self.h, self.w = self.grab_screen().shape[:2]
+            else:
+                self.h, self.w = dimensions
         except dbus.exceptions.DBusException as exc:
             self.close()
             raise CaptureError(str(exc)) from exc
@@ -694,11 +696,30 @@ class Screen:
     def grab_screen(self):
         return self._grab(self.iface.CaptureActiveScreen)
 
-    def grab_region(self, region):
+    def capture_peer(self):
+        # A conexão privada é criada e fechada pela própria tarefa.
+        return Screen((self.h, self.w))
+
+    def _rect(self, region):
         fx, fy, fw, fh = region
         ox, oy = CFG["screen_offset"]
         x, y = ox + int(fx * self.w), oy + int(fy * self.h)
         w, h = max(1, int(fw * self.w)), max(1, int(fh * self.h))
+        return x, y, w, h
+
+    def grab_region(self, region):
+        return self._area(*self._rect(region))
+
+    def grab_with_hud(self, region):
+        # Um único pedido ao KWin evita duas esperas pelo compositor.
+        x, y, w, h = self._rect(region)
+        u, v, a, b = self._rect(lancamento.HUD_REGION)
+        left, top = min(x, u), min(y, v)
+        frame = self._area(left, top, max(x+w, u+a)-left, max(y+h, v+b)-top)
+        return (frame[y-top:y-top+h, x-left:x-left+w],
+                frame[v-top:v-top+b, u-left:u-left+a])
+
+    def _area(self, x, y, w, h):
         try:
             return self._grab(self.iface.CaptureArea, x, y, w, h)
         except self.dbus.exceptions.DBusException as exc:
@@ -963,6 +984,10 @@ def confirm_reel(scr, stop, first, *, tracking=False, observe=None, history=None
         previous = current
     if stop.is_set() or (suspect and not moved):
         return False
+    # Um par falso pode persistir sobre o cenário durante o Shake.
+    if hasattr(scr, "grab_screen") and all(lancamento.hud_signals(
+            scr.grab_region(lancamento.HUD_REGION))):
+        return False
     if history is not None:
         history.width = width
     return True
@@ -971,6 +996,7 @@ def confirm_reel(scr, stop, first, *, tracking=False, observe=None, history=None
 def shake(inp, scr, stop, unconfirmed=False, *, observe=None, quick=False, budget=None, history=None):
     phase(tr("Verificando lançamento") if unconfirmed else "Shake")
     start = time.monotonic() + CFG["shake_start_delay"]
+    hud = lancamento.PhaseHUD()
     next_press = start
     sent = 0
     until_reel = CFG["shake_mode"] == "until_reel"
@@ -987,10 +1013,15 @@ def shake(inp, scr, stop, unconfirmed=False, *, observe=None, quick=False, budge
     try:
         while not stop.is_set():
             image = scr.grab_region(capture_region())
-            d = detect(image, tracking=observe is not None)
+            visible = any(hud.previous)
+            hud.sample(scr, time.monotonic())
+            if visible and not any(hud.previous):
+                next_press = max(next_press, time.monotonic() + .1)
+            tracking = observe is not None or (hud.seen and not any(hud.previous))
+            d = detect(image, tracking=tracking)
             if observe:
                 observe("shake", image, d)
-            if confirm_reel(scr, stop, d, tracking=observe is not None, observe=observe, history=history):
+            if confirm_reel(scr, stop, d, tracking=tracking, observe=observe, history=history):
                 log(tr("Minigame detectado após {} Enter.").format(sent))
                 return True
             now = time.monotonic()
@@ -1051,7 +1082,8 @@ def save_reel(ctl, start, inputs, decisions, status):
         directory.mkdir(exist_ok=True)
         path = directory / datetime.now(timezone.utc).strftime("reel-%Y%m%dT%H%M%S.%fZ.json")
         record = dict(version=1, status=status, rod=CFG["rod"], precision=CFG["precision"],
-                      screen=ctl.screen, model=ctl.model, hold_right=CFG["hold_moves_right"],
+                      screen=ctl.screen, capture=getattr(ctl, "capture", None),
+                      model=ctl.model, hold_right=CFG["hold_moves_right"],
                       duration=time.monotonic()-start, inputs=list(inputs), decisions=list(decisions))
         fisica.write_record(path, record)
         for old in sorted(directory.glob("reel-????????T??????.??????Z.json"))[:-20]:
@@ -1075,16 +1107,24 @@ def reel(inp, scr, stop):
         ctl = PrecisionController() if precise else Controller()
         ctl.model = model
     ctl.screen = scr.w
+    ctl.capture = dict(width=scr.w, height=getattr(scr, "h", None), region=capture_region())
     read = reel_reader(ctl)
     recovery = fisica.HoldRecovery(scr.w, model, CFG["hold_moves_right"])
     if precise:
         log(tr("Precisão máxima • acompanhando a velocidade do peixe e da barra."))
     start = last_seen = last_motion = time.monotonic()
     position = None
+    hud = lancamento.PhaseHUD()
     fragment_since = None
     status = "interrupted"
     decisions = deque(maxlen=30000)
     inputs = deque(maxlen=30000)
+
+    ctl.capture["stale"] = 0
+    pump = None
+    if hasattr(scr, "capture_peer"):
+        pump = lancamento.ReelCapture(scr.capture_peer, capture_region(), CFG["loop_sleep"])
+        ctl.capture["auxiliary"] = pump.stats
 
     def send(down):
         inp.hold(down)
@@ -1096,11 +1136,21 @@ def reel(inp, scr, stop):
 
     try:
         while not stop.is_set():
-            before = time.monotonic()
-            image = scr.grab_region(capture_region())
-            stamp = (before + time.monotonic())*.5
+            waiting = time.monotonic()
+            packet = pump.next() if pump is not None else None
+            if packet is not None:
+                image, stamp = packet
+            else:
+                if pump is not None:
+                    ctl.capture["fallback"] = pump.error or "timeout"
+                    pump.close(wait=0)
+                    pump = None
+                before = time.monotonic()
+                image = scr.grab_region(capture_region())
+                stamp = (before+time.monotonic())*.5
             captured = time.monotonic()
-            d = read(image, stamp if adaptive else captured)
+            # Um quadro vencido não deve contaminar a memória visual.
+            d = read(image, stamp) if captured-stamp <= .060 else None
             now = time.monotonic()
             if stop.is_set():
                 return False
@@ -1108,7 +1158,19 @@ def reel(inp, scr, stop):
                 status = "timeout"
                 log(tr("Tempo de recolhimento esgotado."))
                 return False
-            if adaptive and now-stamp > .060:
+            if now-stamp > .060:
+                ctl.capture["stale"] += 1
+                d = None
+            missing = d is None or d["fish_x"] is None
+            ended = pump.poll(missing) if pump is not None else hud.sample(scr, now, missing)
+            if ended and position is not None:
+                decisions.append(dict(t=now-start, reason="hud_returned", down=False))
+                status = "ended"
+                return True
+            if stop.is_set():
+                return False
+            now = time.monotonic()
+            if now-stamp > .060:
                 d = None
             if (position is not None and d and d["fish_x"] is not None
                     and lancamento.fragment(d, position[2]-position[1]+1, image.shape[1])):
@@ -1182,12 +1244,21 @@ def reel(inp, scr, stop):
                 if action:
                     decision.update(recovery=action, requested=bool(command), down=bool(actual))
                 decision.update(raw_center=d["bar_c"], raw_width=width, source=d.get("source", "detector"))
-                decision.update(frame_age=now-stamp, detection=now-captured,
+                if "confidence" in d:
+                    decision.update(confidence=d["confidence"], marker_width=d["marker_width"],
+                                    icon_only=d["icon_only"])
+                decision.update(frame_age=now-stamp, capture_wait=captured-waiting,
+                                detection=now-captured,
                                 processing=time.monotonic()-now)
                 decisions.append(decision)
-            stop.wait(CFG["loop_sleep"])
+            if pump is None:
+                stop.wait(CFG["loop_sleep"])
     finally:
-        send(False)
+        try:
+            send(False)
+        finally:
+            if pump is not None:
+                pump.close()
         save_reel(ctl, start, inputs, decisions, status)
     return False
 

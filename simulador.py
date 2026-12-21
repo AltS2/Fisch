@@ -242,6 +242,64 @@ def bosses(reference):
                 outside_pct=round(mean(r["outside_pct"] for r in rows), 4))
 
 
+def extreme(reference):
+    """Perturbações severas com comandos atrasados e quadros perdidos.
+
+    A dinâmica avança em passos de 1/120 s, inclusive entre leituras.
+    O controlador recebe somente posições inteiras e o instante de captura.
+    """
+    results = {}
+    for fps in (24, 60, 120):
+        for slow in (.05, .25, 1.):
+            rows = []
+            for sign in (-1, 1):
+                for period in (.16, .37, .68):
+                    for push in (False, True):
+                        ctl = fisica.Predictive(reference, 1920, external_clock=True)
+                        recovery = fisica.HoldRecovery(1920, reference, True)
+                        x, v = 403., 0.
+                        queue = deque()
+                        down = False
+                        errors, outside = [], []
+                        for i in range(720):
+                            t = i/120
+                            while queue and queue[0][0] <= t:
+                                down = queue.popleft()[1]
+                            if push and i in (168, 444):
+                                x += sign*(64 if i == 168 else -87)
+                            force = reference["right"] if down else -reference["left"]
+                            power = slow if 1.1 < t < 4.3 else 1.
+                            v = max(-235., min(235., v+(force*power-v*.18)/120))
+                            x = min(665., max(141., x+v/120))
+                            if x in (141., 665.):
+                                v = 0.
+                            fish = 403 + sign*(48*math.sin(t*math.pi/period)+19*math.sin(t*5))
+                            width = 200 if t < 1.5 else round(123+76*math.cos(9*t))
+                            if 2.8 < t < 3.4 or 4.9 < t < 5.2:
+                                width = 20
+                            cut = round(width*.37) if 2.1 < t < 2.35 else 0
+                            center = x+sign*cut/2
+                            width -= cut
+                            errors.append(abs(center-fish))
+                            outside.append(errors[-1] > width/2)
+                            if i % (120//fps) or 90 <= i % 149 < 98:
+                                continue
+                            age = .004 + .003*math.sin(t*7)
+                            command = ctl.step(round(center), round(fish), width, t+age, age)
+                            action, _ = recovery.update(t+age, command, round(center),
+                                                        round(fish), width, 806)
+                            ctl.command(t+age, action)
+                            queue.append((t+age+reference["delay"], action))
+                        rows.append(dict(error_px=mean(errors), outside_pct=100*mean(outside)))
+            results[f"{fps}fps/{slow:g}"] = dict(
+                cases=len(rows), error_px=round(mean(r["error_px"] for r in rows), 4),
+                outside_pct=round(mean(r["outside_pct"] for r in rows), 4))
+    return dict(cases=sum(r["cases"] for r in results.values()),
+                error_px=round(mean(r["error_px"] for r in results.values()), 4),
+                outside_pct=round(mean(r["outside_pct"] for r in results.values()), 4),
+                groups=results)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -252,6 +310,8 @@ def main():
         "--auditoria", action="store_true", help="Reproduzir as últimas pescas registradas"
     )
     parser.add_argument("--boss", action="store_true", help="Simular empurrões, lentidão e cortes")
+    parser.add_argument("--extremo", action="store_true",
+                        help="Boss a 24–120 FPS, quedas, encolhimento de 90%% e lentidão de 95%%")
     args = parser.parse_args()
     settings = ROOT / "ajustes.json"
     cfg = json.loads(settings.read_text(encoding="utf-8")) if settings.exists() else {}
@@ -264,6 +324,9 @@ def main():
         right=ref["right"] * 1920 / ref["screen"],
         screen=1920,
     )
+    if args.extremo:
+        print(json.dumps(extreme(ref), indent=2))
+        return
     if args.boss:
         print(json.dumps(bosses(ref), indent=2))
         return

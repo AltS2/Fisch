@@ -6,6 +6,15 @@ Em **Ajustes → Controle**, mantenha **Precisão máxima**, **Usar física cali
 
 Para a Ruinous Oath, a Wishmas Rod, a Santa’s Wishkeeper e varas desconhecidas, use **Geral**. A leitura acompanha barras RGB, a barra pastel e a vara em forma de colher. A leitura por geometria acompanha mudanças de cor e tamanho. Os presets de cor estrita continuam disponíveis. [Como testar o detector](MANUTENCAO.md#detecção-por-geometria).
 
+## O que mudou na v2026.12.21.2
+
+- **Transições de fase.** O macro observa os espaços da hotbar e os textos de nível e dinheiro sem ler os valores. O retorno da interface ajuda a reconhecer o fim da pesca mesmo com uma barra falsa na tela. As pausas configuradas e a agenda de itens continuam valendo.
+- **Marcador do peixe.** Quando há vários riscos verticais, o centro ajuda a desempatar na abertura. Depois, o macro acompanha o movimento do peixe e do efeito concorrente. A leitura compara cores e bordas em várias alturas e pode recorrer brevemente ao símbolo acima da linha.
+- **Controle da barra.** O MPC estima como o peixe pode continuar, frear, parar ou inverter. Também ajusta a frenagem durante empurrões, cortes e perda de força sem modificar a física salva.
+- **Captura.** O Linux mantém o quadro mais recente em uma tarefa do KWin. O Windows verifica a interface inferior em paralelo e conserva o modo de captura escolhido. A auditoria ajuda a separar atraso da imagem e atraso do controle.
+
+Para um perfil personalizado com RGB ou troca de skin, ative **Reconhecer skins pelos contornos**. Com essa opção desligada, o perfil continua exigindo as cores configuradas. Uma sobreposição completa pode ocultar o peixe, e a velocidade da vara limita o quanto o controle consegue corrigir.
+
 ## Downloads e atualizações
 
 - **Windows 11 x64** — baixe o [pacote portátil](https://github.com/AltS2/Fisch/releases/latest/download/Fisch-Windows-11-x64.zip), extraia tudo em uma pasta gravável e abra `Fisch.exe`. O [executável avulso](https://github.com/AltS2/Fisch/releases/latest/download/Fisch.exe) e o [código-fonte do Windows](https://github.com/AltS2/Fisch/releases/latest/download/Fisch-Windows-fonte.zip) também estão disponíveis. O executável não tem assinatura digital.
@@ -69,4 +78,16 @@ Se o lançamento falhar, o macro verifica se o minigame apareceu com atraso ante
 
 A HUD mostra o tempo ativo e a média de ciclos por minuto. O contador registra o fim do minigame, mesmo quando o peixe escapa.
 
-Para contribuir, consulte o [guia de manutenção e testes](MANUTENCAO.md).
+## Desenvolvimento e testes
+
+Comece por [AGENTS.md](AGENTS.md) e pelo [roteiro de diagnóstico](MANUTENCAO.md#roteiro-de-diagnóstico). Eles ligam sintomas, funções, testes e campos da auditoria. A branch principal contém o Linux. Para trabalhar no Windows, extraia o [código-fonte do Windows](https://github.com/AltS2/Fisch/releases/latest/download/Fisch-Windows-fonte.zip) da mesma versão. O pacote tem seu próprio README, AGENTS e testes.
+
+Para uma verificação offline no Linux, execute na raiz do projeto
+
+```bash
+QT_QPA_PLATFORM=offscreen python3 -B -m unittest discover -s tests -v
+python3 -B simulador_visual.py --interference
+python3 -B simulador.py --extremo
+```
+
+O primeiro simulador verifica se a leitura segue o marcador correto. O segundo mede o controle sob condições físicas extremas. Esses resultados não representam uma taxa de capturas no jogo.

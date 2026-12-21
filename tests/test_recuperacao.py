@@ -56,6 +56,22 @@ class Jogo:
         self.hold(False)
 
 
+class Recortes(unittest.TestCase):
+    def test_captura_unica_preserva_origem_e_regiao_personalizada(self):
+        screen = object.__new__(f.Screen)
+        screen.w, screen.h = 1371, 769
+        image = np.arange(screen.h*screen.w).reshape(screen.h, screen.w)
+        def capture(x, y, w, h):
+            x, y = x+1371, y-30
+            return image[y:y+h, x:x+w]
+        screen._area = capture
+        with patch.dict(f.CFG, screen_offset=(-1371, 30)):
+            for region in (f.capture_region(), (.46, .69, .32, .18)):
+                main, hud = screen.grab_with_hud(region)
+                np.testing.assert_array_equal(main, screen.grab_region(region))
+                np.testing.assert_array_equal(hud, screen.grab_region(f.lancamento.HUD_REGION))
+
+
 class Recuperacao(unittest.TestCase):
     def setUp(self):
         self.game = g = Jogo()
@@ -137,6 +153,33 @@ class Recuperacao(unittest.TestCase):
         self.assertLess(g.t, 5.)
         self.assertNotIn(("cycle", 1), self.messages)
 
+    def test_hud_retorna_mesmo_com_par_falso_persistente(self):
+        g = self.game
+        hud = np.zeros((135, 1171, 3), np.uint8)
+        hud[25:93, 177:245] = 95
+        hud[30:48, -120:-60] = [255, 205, 130]
+        hud[72:90, -160:-60] = [255, 248, 208]
+        self.assertEqual(f.lancamento.hud_signals(hud), (True, True))
+        g.grab_screen = lambda: None
+        g.grab_region = lambda region: (hud if g.t >= .25 else hud*0) if (
+            region == f.lancamento.HUD_REGION) else g.fish
+        self.assertTrue(f.reel(g, g, g))
+        self.assertLess(g.t, .55)
+        self.assertFalse(g.down)
+        self.assertFalse(f.confirm_reel(g, g, f.detect(g.fish)))
+        hud[:, 500:] = 0
+        self.assertEqual(f.lancamento.hud_signals(hud), (True, False))
+
+    def test_hud_flash_isolado_e_texto_sem_hotbar(self):
+        h = f.lancamento.PhaseHUD()
+        g = self.game
+        g.grab_screen = lambda: None
+        samples = [(False, False), (True, True), (False, False),
+                   (False, True), (False, True)]
+        with patch.object(f.lancamento, "hud_signals", side_effect=samples):
+            self.assertEqual([h.sample(g, i, True) for i in range(5)],
+                             [False, False, False, False, True])
+
     def test_reel_direto_apos_lancar_nao_envia_teclas(self):
         g = self.game
         f.CFG.update(nav_key_once=True, infinite=False, cycle_limit=1, cast_mode="time")
@@ -195,6 +238,79 @@ class Recuperacao(unittest.TestCase):
                 self.assertGreaterEqual(len(keys), 4)
                 self.assertEqual(set(keys[1:-1]), {g.e.KEY_ENTER})
 
+    def test_captura_auxiliar_nao_bloqueia_controle(self):
+        from threading import Event
+        entered, release, closed = Event(), Event(), Event()
+
+        def delayed(region):
+            entered.set()
+            release.wait(2.)
+            return self.game.empty
+
+        peer = SimpleNamespace(grab_region=delayed, close=closed.set)
+        pump = f.lancamento.ReelCapture(lambda: peer)
+        try:
+            self.assertTrue(entered.wait(1.))
+            self.assertFalse(pump.poll(False))
+            self.assertFalse(closed.is_set())
+        finally:
+            release.set()
+            pump.close()
+        self.assertTrue(closed.wait(1.))
+
+    def test_captura_entrega_so_imagem_recente(self):
+        from threading import Event
+        import time
+        ready = Event()
+        done = Event()
+        counter = 0
+
+        def grab(region):
+            nonlocal counter
+            counter += 1
+            if counter == 4:
+                ready.set()
+                done.wait(2.)
+            return counter
+
+        peer = SimpleNamespace(grab_with_hud=lambda r: (grab(r), self.game.empty),
+                               grab_region=grab, close=lambda: None)
+        pump = f.lancamento.ReelCapture(lambda: peer, (0, 0, 1, 1), .001)
+        try:
+            self.assertTrue(ready.wait(1.))
+            self.assertEqual(pump.stats["discarded"], 2)
+            with patch.object(f.lancamento, "monotonic", return_value=time.monotonic()+.5):
+                self.assertIsNone(pump.next())
+            self.assertEqual(pump.stats["discarded"], 3)
+        finally:
+            done.set()
+            pump.close()
+
+    def test_falha_do_produtor_libera_recurso(self):
+        from threading import Event
+        closed = Event()
+        def fail(region):
+            raise OSError("captura indisponível")
+        peer = SimpleNamespace(grab_with_hud=fail, close=closed.set)
+        pump = f.lancamento.ReelCapture(lambda: peer, (0, 0, 1, 1))
+        try:
+            self.assertTrue(closed.wait(1.))
+            self.assertIsNone(pump.next())
+            self.assertIn("indisponível", pump.error)
+        finally:
+            pump.close()
+
+    def test_quadro_vencido_nao_alimenta_memoria(self):
+        g = self.game
+        def late(region):
+            g.wait(.13)
+            return g.fish
+        g.grab_region = late
+        with patch.object(f, "reel_reader") as factory:
+            self.assertFalse(f.reel(g, g, g))
+            factory.return_value.assert_not_called()
+        self.assertFalse(g.down)
+
     def test_auditoria_do_reel(self):
         g = self.game
         g.grab_region = lambda area: g.fish if g.t < .35 else g.empty
@@ -203,6 +319,9 @@ class Recuperacao(unittest.TestCase):
         record = json.loads(path.read_text())
         self.assertEqual(record["inputs"], [list(ev) for ev in g.events])
         self.assertIn("predicted_error", record["decisions"][0])
+        self.assertIn("capture_wait", record["decisions"][0])
+        self.assertIn("frame_age", record["decisions"][0])
+        self.assertEqual(record["capture"]["stale"], 0)
         self.assertIn("bar_v", record["decisions"][0])
         self.assertIn("fish_v", record["decisions"][0])
         self.assertIn("lost", {row["reason"] for row in record["decisions"]})

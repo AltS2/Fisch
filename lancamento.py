@@ -2,6 +2,7 @@
 from collections import deque
 from statistics import median
 from time import monotonic
+from threading import Condition, Event, Thread
 
 import numpy as np
 
@@ -233,3 +234,142 @@ class Peak:
                 if sum(abs(t - now - expected) < .010 for t in recent) >= 2:
                     return expected
         return delay
+
+
+HUD_REGION = (.39, .875, .61, .125)
+
+
+def hud_signals(image):
+    """Quadrados centrais e duas linhas de texto à direita, sem ler dígitos."""
+    h, w = image.shape[:2]
+    center = round(w * .11 / .61)
+    scale = min(h / 135, w / 1171)
+    if scale < .25:
+        return False, False
+    r, g, b = image[:, -round(255*scale):, :3].astype(np.int16).transpose(2, 0, 1)
+    level = ((r > 185) & (r-g > 14) & (g > 144) & (g-b > 28)).sum(axis=1)
+    money = ((r > 204) & (g > 195) & (b > 135) & (r-b > 9) & (abs(r-g) < 28)).sum(axis=1)
+    lines = np.flatnonzero(level > 8*scale)
+    cash = np.flatnonzero(money > 10*scale)
+    text = False
+    if len(lines) >= 7*scale and len(cash) >= 7*scale:
+        y = np.median(lines)
+        text = np.count_nonzero((cash-y > 20*scale) & (cash-y < 65*scale)) >= 7*scale
+
+    # Bordas verticais longas e uma travessa horizontal da mesma largura.
+    gray = image[:, :2*center, 1].astype(np.int16)
+    edges = np.abs(np.diff(gray, axis=1)) > 18
+    columns = np.flatnonzero(edges.sum(axis=0) >= 26*scale)
+    if len(columns) > 100:
+        columns = np.sort(np.argpartition(edges.sum(axis=0), -100)[-100:])
+    rows = np.abs(np.diff(gray, axis=0)) > 18
+    for x in columns:
+        if x > center + 5*scale:
+            break
+        for end in columns[(columns-x >= 41*scale) & (columns-x <= 99*scale)]:
+            size = end-x
+            if min(abs((end+x)/2-center), abs(x-center), abs(end-center)) > 5*scale:
+                continue
+            pair = edges[:, x] & edges[:, end]
+            if pair.sum() < .53*size:
+                continue
+            caps = np.flatnonzero(rows[:, x+1:end].sum(axis=1) > .53*size)
+            for top in caps:
+                if top+size <= h+4*scale and pair[top:top+size].sum() >= .5*size:
+                    return True, text
+    return False, text
+
+
+class PhaseHUD:
+    def __init__(self):
+        self.next_check = 0
+        self.previous = (False, False)
+        self.absent = False
+        self.seen = False
+
+    def sample(self, screen, now, missing=False):
+        if now < self.next_check or not hasattr(screen, "grab_screen"):
+            return False
+        return self.update(hud_signals(screen.grab_region(HUD_REGION)), now, missing)
+
+    def update(self, signals, now, missing=False):
+        repeated = any(a and b for a, b in zip(signals, self.previous))
+        self.previous = signals
+        self.absent |= not any(signals)
+        self.seen |= any(signals)
+        self.next_check = now + (.048 if any(signals) or missing else .145)
+        return repeated and (missing or (self.absent and all(signals)))
+
+
+class ReelCapture:
+    """Canal de um quadro por Reel. No Windows a tarefa cuida somente do HUD."""
+    def __init__(self, factory, region=None, interval=.004):
+        self.factory, self.region = factory, region
+        self.interval = max(.002, interval)
+        self.stats = dict(discarded=0, samples=0)
+        self.lock = Condition()
+        self.stop = Event()
+        self.slot = self.error = self.ended = None
+        self.missing = False
+        self.worker = Thread(target=self.run, daemon=True, name="Fisch reel")
+        self.worker.start()
+
+    def close(self, wait=.08):
+        self.stop.set()
+        self.worker.join(wait)
+
+    def next(self):
+        with self.lock:
+            if self.slot is not None and monotonic()-self.slot[1] > .050:
+                self.slot = None
+                self.stats["discarded"] += 1
+            self.lock.wait_for(lambda: self.slot is not None or self.error is not None, .055)
+            packet, self.slot = self.slot, None
+            if packet is not None and monotonic()-packet[1] > .050:
+                self.stats["discarded"] += 1
+                return None
+            return packet
+
+    def poll(self, missing):
+        with self.lock:
+            self.missing = missing
+            return self.ended is not None and monotonic()-self.ended <= .15
+
+    def run(self):
+        peer = None
+        try:
+            peer = self.factory()
+            hud = PhaseHUD()
+            while not self.stop.is_set():
+                start = monotonic()
+                panel = None
+                if self.region is None:
+                    panel = peer.grab_region(HUD_REGION)
+                else:
+                    if start >= hud.next_check:
+                        image, panel = peer.grab_with_hud(self.region)
+                    else:
+                        image = peer.grab_region(self.region)
+                    stamp = (start+monotonic())*.5
+                    with self.lock:
+                        if self.slot is not None:
+                            self.stats["discarded"] += 1
+                        self.slot = image, stamp
+                        self.lock.notify()
+                if panel is not None:
+                    signals = hud_signals(panel)
+                    with self.lock:
+                        self.stats["samples"] += 1
+                        if hud.update(signals, start, self.missing):
+                            self.ended = start
+                        else:
+                            self.ended = None
+                due = hud.next_check if self.region is None else start+self.interval
+                self.stop.wait(max(.001, due-monotonic()))
+        except Exception as exc:
+            with self.lock:
+                self.error = str(exc)[:160]
+                self.lock.notify()
+        finally:
+            if peer is not None:
+                peer.close()
